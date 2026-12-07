@@ -12,7 +12,7 @@ class EnvironmentVariables {
   @IsString() AWS_REGION!: string;
   @IsString() JWT_ACCESS_SECRET!: string;
   @IsString() JWT_REFRESH_SECRET!: string;
-  @IsString() FRONTEND_ORIGINS = 'http://localhost:5173';
+  @IsString() FRONTEND_ORIGINS = 'http://localhost:5173,https://cesmas.onrender.com';
   @IsOptional() @IsString() SMTP_HOST?: string;
   @IsOptional() @IsInt() @Min(1) @Max(65535) SMTP_PORT?: number;
   @IsOptional() @IsString() SMTP_USER?: string;
@@ -39,7 +39,7 @@ export function validateEnvironment(values: Record<string, unknown>): Record<str
   return {
     ...values,
     port: env.PORT,
-    frontendOrigins: env.FRONTEND_ORIGINS.split(',').map((origin) => origin.trim()),
+    frontendOrigins: env.FRONTEND_ORIGINS.split(',').map((origin) => origin.trim().replace(/\/+$/, '')).filter(Boolean),
     SMTP_PORT: env.SMTP_PORT,
   };
 }
