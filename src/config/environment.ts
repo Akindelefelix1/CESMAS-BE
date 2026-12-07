@@ -16,7 +16,8 @@ class EnvironmentVariables {
 }
 
 export function validateEnvironment(values: Record<string, unknown>): Record<string, unknown> {
-  const env = plainToInstance(EnvironmentVariables, values, { enableImplicitConversion: true });
+  const port = values.PORT === undefined || values.PORT === '' ? 3000 : Number(values.PORT);
+  const env = plainToInstance(EnvironmentVariables, { ...values, PORT: port }, { enableImplicitConversion: true });
   const errors = validateSync(env, { skipMissingProperties: false });
   if (errors.length > 0) throw new Error(`Invalid environment configuration: ${errors.map((e) => e.property).join(', ')}`);
   if (String(env.JWT_ACCESS_SECRET).length < 32 || String(env.JWT_REFRESH_SECRET).length < 32) {
