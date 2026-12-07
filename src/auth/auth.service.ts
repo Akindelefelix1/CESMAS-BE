@@ -1,9 +1,10 @@
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import { ConflictException, Injectable, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import * as argon2 from 'argon2';
 import { createHash } from 'node:crypto';
 import { PrismaService } from '../database/prisma.service';
+import type { OnboardInstitutionDto } from './onboard.dto';
 
 @Injectable()
 export class AuthService {
@@ -42,9 +43,21 @@ export class AuthService {
     const password = this.config.get<string>('BOOTSTRAP_ADMIN_PASSWORD');
     if (!email || !password) return;
     const key = email.trim().toLowerCase();
-    if (await this.prisma.user.findUnique({ where: { email: key } })) return;
-    const institution = await this.prisma.institution.upsert({ where: { slug: 'cephas-university' }, update: {}, create: { name: 'Cephas University', slug: 'cephas-university' } });
-    await this.prisma.user.create({ data: { institutionId: institution.id, email: key, name: 'CESMAS Organization Administrator', role: 'Institution Administrator', passwordHash: await argon2.hash(password) } });
+    return;
+  }
+
+  async onboardInstitution(input: OnboardInstitutionDto) {
+    const slug = input.slug.trim().toLowerCase();
+    const email = input.ownerEmail.trim().toLowerCase();
+    if (await this.prisma.institution.findUnique({ where: { slug } })) throw new ConflictException('Institution slug is already in use');
+    const passwordHash = await argon2.hash(input.ownerPassword);
+    const result = await this.prisma.$transaction(async (tx) => {
+      const institution = await tx.institution.create({ data: { name: input.institutionName.trim(), slug, contactEmail: input.contactEmail.trim().toLowerCase(), phone: input.phone, country: input.country, website: input.website } });
+      const user = await tx.user.create({ data: { institutionId: institution.id, email, name: input.ownerName.trim(), role: 'Institution Administrator', passwordHash } });
+      return { institution, user };
+    });
+    const tokens = await this.issue(result.user);
+    return { ...tokens, institution: { id: result.institution.id, name: result.institution.name, slug: result.institution.slug } };
   }
 
   private hash(value: string): string { return createHash('sha256').update(value).digest('hex'); }

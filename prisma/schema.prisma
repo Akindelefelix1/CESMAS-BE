@@ -12,9 +12,15 @@ model Institution {
   id        String   @id @default(uuid()) @db.Uuid
   name      String
   slug      String   @unique
+  contactEmail String @map("contact_email")
+  phone     String?
+  country   String?
+  website   String?
+  status    String   @default("ACTIVE")
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
   users     User[]
+  invitations Invitation[]
 
   @@map("institutions")
 }
@@ -23,15 +29,33 @@ model User {
   id             String    @id @default(uuid()) @db.Uuid
   institutionId  String    @db.Uuid @map("institution_id")
   institution    Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
-  email          String    @unique
+  email          String
   name           String
   passwordHash   String    @map("password_hash")
   role           String    @default("Institution Administrator")
   active         Boolean   @default(true)
   refreshHash    String?   @map("refresh_hash")
+  invitationsSent Invitation[] @relation("Inviter")
   createdAt      DateTime  @default(now()) @map("created_at")
   updatedAt      DateTime  @updatedAt @map("updated_at")
 
+  @@unique([institutionId, email])
   @@index([institutionId])
   @@map("users")
+}
+
+model Invitation {
+  id             String   @id @default(uuid()) @db.Uuid
+  institutionId  String   @db.Uuid @map("institution_id")
+  institution    Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  inviterId      String   @db.Uuid @map("inviter_id")
+  inviter        User     @relation("Inviter", fields: [inviterId], references: [id], onDelete: Cascade)
+  email          String
+  role           String
+  tokenHash      String   @unique @map("token_hash")
+  expiresAt      DateTime @map("expires_at")
+  acceptedAt     DateTime? @map("accepted_at")
+  createdAt      DateTime @default(now()) @map("created_at")
+  @@index([institutionId, email])
+  @@map("invitations")
 }
