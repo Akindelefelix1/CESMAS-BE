@@ -1,0 +1,12 @@
+CREATE SCHEMA IF NOT EXISTS "public";
+CREATE TABLE "institutions" ("id" UUID NOT NULL, "name" TEXT NOT NULL, "legal_name" TEXT, "slug" TEXT NOT NULL, "institution_type" TEXT NOT NULL DEFAULT 'UNIVERSITY', "registration_number" TEXT, "contact_email" TEXT NOT NULL, "phone" TEXT, "website" TEXT, "address_line_1" TEXT, "address_line_2" TEXT, "city" TEXT, "state" TEXT, "postal_code" TEXT, "country" TEXT NOT NULL, "country_code" TEXT NOT NULL DEFAULT 'NG', "timezone" TEXT NOT NULL DEFAULT 'Africa/Lagos', "currency" TEXT NOT NULL DEFAULT 'NGN', "academic_year_start_month" INTEGER NOT NULL DEFAULT 9, "status" TEXT NOT NULL DEFAULT 'ACTIVE', "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, "updated_at" TIMESTAMP(3) NOT NULL, CONSTRAINT "institutions_pkey" PRIMARY KEY ("id"));
+CREATE TABLE "users" ("id" UUID NOT NULL, "institution_id" UUID NOT NULL, "email" TEXT NOT NULL, "name" TEXT NOT NULL, "password_hash" TEXT NOT NULL, "role" TEXT NOT NULL DEFAULT 'Institution Administrator', "active" BOOLEAN NOT NULL DEFAULT true, "refresh_hash" TEXT, "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, "updated_at" TIMESTAMP(3) NOT NULL, CONSTRAINT "users_pkey" PRIMARY KEY ("id"));
+CREATE TABLE "invitations" ("id" UUID NOT NULL, "institution_id" UUID NOT NULL, "inviter_id" UUID NOT NULL, "email" TEXT NOT NULL, "role" TEXT NOT NULL, "token_hash" TEXT NOT NULL, "expires_at" TIMESTAMP(3) NOT NULL, "accepted_at" TIMESTAMP(3), "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, CONSTRAINT "invitations_pkey" PRIMARY KEY ("id"));
+CREATE UNIQUE INDEX "institutions_slug_key" ON "institutions"("slug");
+CREATE INDEX "users_institution_id_idx" ON "users"("institution_id");
+CREATE UNIQUE INDEX "users_institution_id_email_key" ON "users"("institution_id", "email");
+CREATE UNIQUE INDEX "invitations_token_hash_key" ON "invitations"("token_hash");
+CREATE INDEX "invitations_institution_id_email_idx" ON "invitations"("institution_id", "email");
+ALTER TABLE "users" ADD CONSTRAINT "users_institution_id_fkey" FOREIGN KEY ("institution_id") REFERENCES "institutions"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "invitations" ADD CONSTRAINT "invitations_institution_id_fkey" FOREIGN KEY ("institution_id") REFERENCES "institutions"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "invitations" ADD CONSTRAINT "invitations_inviter_id_fkey" FOREIGN KEY ("inviter_id") REFERENCES "users"("id") ON DELETE CASCADE ON UPDATE CASCADE;

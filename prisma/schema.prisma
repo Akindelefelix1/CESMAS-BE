@@ -11,11 +11,23 @@ datasource db {
 model Institution {
   id        String   @id @default(uuid()) @db.Uuid
   name      String
+  legalName String?  @map("legal_name")
   slug      String   @unique
+  institutionType String @default("UNIVERSITY") @map("institution_type")
+  registrationNumber String? @map("registration_number")
   contactEmail String @map("contact_email")
   phone     String?
-  country   String?
   website   String?
+  addressLine1 String? @map("address_line_1")
+  addressLine2 String? @map("address_line_2")
+  city      String?
+  state     String?
+  postalCode String? @map("postal_code")
+  country   String
+  countryCode String @default("NG") @map("country_code")
+  timezone  String @default("Africa/Lagos")
+  currency  String @default("NGN")
+  academicYearStartMonth Int @default(9) @map("academic_year_start_month")
   status    String   @default("ACTIVE")
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
