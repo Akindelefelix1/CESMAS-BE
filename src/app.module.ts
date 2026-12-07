@@ -4,6 +4,7 @@ import { validateEnvironment } from './config/environment';
 import { PrismaModule } from './database/prisma.module';
 import { HealthModule } from './health/health.module';
 import { StorageModule } from './storage/storage.module';
+import { AuthModule } from './auth/auth.module';
 
 @Module({
   imports: [
@@ -11,6 +12,7 @@ import { StorageModule } from './storage/storage.module';
     PrismaModule,
     HealthModule,
     StorageModule,
+    AuthModule,
   ],
 })
 export class AppModule {}
