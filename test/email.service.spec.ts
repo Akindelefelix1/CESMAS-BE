@@ -1,5 +1,4 @@
 import 'reflect-metadata';
-import { ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { EmailService } from '../src/auth/email.service';
 
@@ -29,9 +28,10 @@ describe('Zoho Mail email service', () => {
       'Content-Type': 'application/json',
     }));
     expect(JSON.parse(String(options?.body))).toEqual(expect.objectContaining({
-      fromAddress: 'CESMAS <verify@example.com>',
+      fromAddress: 'verify@example.com',
       toAddress: 'admin@example.edu',
       subject: 'Verify your email for Example <University>',
+      content: expect.stringContaining('<strong>CESMAS</strong>'),
       mailFormat: 'html',
       askReceipt: 'no',
     }));
@@ -65,6 +65,6 @@ describe('Zoho Mail email service', () => {
     const service = new EmailService(new ConfigService(mailSettings));
 
     await expect(service.sendInstitutionVerificationCode('admin@example.edu', 'Example Institution', '123456'))
-      .rejects.toBeInstanceOf(ServiceUnavailableException);
+      .rejects.toThrow('Zoho denied email access. Ensure the token has the ZohoMail.messages.CREATE scope and the sender mailbox is authorized.');
   });
 });

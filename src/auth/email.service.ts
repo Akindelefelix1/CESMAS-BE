@@ -31,7 +31,16 @@ export class EmailService {
 
     if (!response.ok) {
       this.logger.error(`Zoho Mail API returned HTTP ${response.status}`);
-      throw new ServiceUnavailableException('The verification email could not be sent. Check the Zoho Mail API token, account URL, and sender address.');
+      if (response.status === 401) {
+        throw new ServiceUnavailableException('Zoho rejected the access token. Verify it is current or configure the OAuth refresh settings.');
+      }
+      if (response.status === 403) {
+        throw new ServiceUnavailableException('Zoho denied email access. Ensure the token has the ZohoMail.messages.CREATE scope and the sender mailbox is authorized.');
+      }
+      if (response.status === 400) {
+        throw new ServiceUnavailableException('Zoho rejected the email request. Verify the account ID in ZOHO_MAIL_API_URL and that ZOHO_MAIL_FROM matches the Zoho account.');
+      }
+      throw new ServiceUnavailableException('The verification email could not be sent. Check the Zoho Mail API settings and try again.');
     }
   }
 
@@ -43,13 +52,19 @@ export class EmailService {
       '"': '&quot;',
       "'": '&#39;',
     })[character] ?? character);
-    const safeFromName = fromName.replace(/[\r\n"<>]/g, '').trim();
+    const safeFromName = fromName.replace(/[&<>"']/g, (character) => ({
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      '"': '&quot;',
+      "'": '&#39;',
+    })[character] ?? character);
 
     return {
-      fromAddress: `${safeFromName} <${from}>`,
+      fromAddress: from,
       toAddress: email,
       subject: `Verify your email for ${institutionName.replace(/[\r\n]/g, ' ')}`,
-      content: `<p>Your CESMAS verification code for <strong>${safeInstitutionName}</strong> is:</p><p style="font-size:24px;font-weight:bold;letter-spacing:5px">${code}</p><p>This code expires in 15 minutes. If you did not request this, ignore this email.</p>`,
+      content: `<p>Your CESMAS verification code for <strong>${safeInstitutionName}</strong> is:</p><p style="font-size:24px;font-weight:bold;letter-spacing:5px">${code}</p><p>This code expires in 15 minutes. If you did not request this, ignore this email.</p><p>Regards,<br><strong>${safeFromName}</strong></p>`,
       mailFormat: 'html',
       askReceipt: 'no',
     };
