@@ -6,7 +6,7 @@ NestJS REST API foundation for CESMAS, with PostgreSQL via Prisma and Neon.
 
 Requirements: Node.js 20+, npm, and a PostgreSQL/Neon database.
 
-1. Run `neon env pull` to load the linked branch's database and Object Storage credentials into `.env.local`, then set two distinct random JWT secrets (at least 32 characters each) in `.env.local`. Configure all five `SMTP_*` variables in `.env.local` for institution verification emails. Alternatively, copy `.env.example` to `.env` and fill in all values.
+1. Run `neon env pull` to load the linked branch's database and Object Storage credentials into `.env.local`, then set two distinct random JWT secrets (at least 32 characters each) in `.env.local`. Configure all four `ZOHO_MAIL_*` variables for institution verification emails. The API URL must include the Zoho account ID and end in `/messages`; the access token needs the `ZohoMail.messages.CREATE` scope. Zoho access tokens expire after one hour, so configure `ZOHO_MAIL_CLIENT_ID`, `ZOHO_MAIL_CLIENT_SECRET`, `ZOHO_MAIL_REFRESH_TOKEN`, and `ZOHO_MAIL_TOKEN_URL` to enable automatic renewal. Alternatively, copy `.env.example` to `.env` and fill in all values.
 2. Install dependencies: `npm install`.
 3. Generate Prisma client: `npm run prisma:generate`.
 4. Apply schema migrations: `npm run prisma:migrate:dev`.
@@ -18,7 +18,7 @@ Swagger UI: `http://localhost:3000/api/docs`.
 
 ## Deploy to Render
 
-Create a Render Web Service from this directory (or use the included `render.yaml`). Configure `DATABASE_URL`, `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `FRONTEND_ORIGINS`, and all five `SMTP_*` values in Render environment settings. Set `FRONTEND_ORIGINS` to a comma-separated list of allowed origins. The build generates the Prisma client and compiles NestJS; startup applies committed migrations before starting the service. Never commit `.env` or production secrets.
+Create a Render Web Service from this directory (or use the included `render.yaml`). Configure `DATABASE_URL`, `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `FRONTEND_ORIGINS`, and all four required `ZOHO_MAIL_*` values in Render environment settings. Configure `ZOHO_MAIL_CLIENT_ID`, `ZOHO_MAIL_CLIENT_SECRET`, `ZOHO_MAIL_REFRESH_TOKEN`, and `ZOHO_MAIL_TOKEN_URL` there as well for automatic renewal. Set `FRONTEND_ORIGINS` to a comma-separated list of allowed origins. The build generates the Prisma client and compiles NestJS; startup applies committed migrations before starting the service. Never commit `.env` or production secrets.
 
 The basic health route checks that the API process is serving requests. The integration route checks live database connectivity and Object Storage operations.
 

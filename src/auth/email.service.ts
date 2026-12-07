@@ -1,44 +1,141 @@
 import { Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import * as nodemailer from 'nodemailer';
+
+type ZohoTokenResponse = {
+  access_token?: unknown;
+  expires_in?: unknown;
+};
 
 @Injectable()
 export class EmailService {
   private readonly logger = new Logger(EmailService.name);
+  private cachedAccessToken?: string;
+  private accessTokenExpiresAt = 0;
+  private refreshInFlight: Promise<string> | undefined;
 
   constructor(private readonly config: ConfigService) {}
 
   async sendInstitutionVerificationCode(email: string, institutionName: string, code: string): Promise<void> {
-    const host = this.config.get<string>('SMTP_HOST');
-    const port = this.config.get<number>('SMTP_PORT');
-    const user = this.config.get<string>('SMTP_USER');
-    const password = this.config.get<string>('SMTP_PASSWORD');
-    const from = this.config.get<string>('SMTP_FROM');
-    if (!host || !port || !user || !password || !from) {
-      throw new ServiceUnavailableException('Email delivery is not configured. Contact the system administrator.');
+    const apiUrl = this.config.get<string>('ZOHO_MAIL_API_URL')?.trim();
+    const from = this.config.get<string>('ZOHO_MAIL_FROM')?.trim();
+    const fromName = this.config.get<string>('ZOHO_MAIL_FROM_NAME')?.trim();
+    if (!apiUrl || !from || !fromName) {
+      throw new ServiceUnavailableException('Zoho Mail API is not configured. Contact the system administrator.');
     }
 
-    const transporter = nodemailer.createTransport({ host, port, secure: port === 465, requireTLS: port !== 465, auth: { user, pass: password } });
-    const entities: Record<string, string> = {
+    const payload = this.createEmailPayload(from, fromName, email, institutionName, code);
+    let response = await this.send(apiUrl, await this.getAccessToken(), payload);
+    if (response.status === 401 && this.hasRefreshConfig()) {
+      response = await this.send(apiUrl, await this.refreshAccessToken(), payload);
+    }
+
+    if (!response.ok) {
+      this.logger.error(`Zoho Mail API returned HTTP ${response.status}`);
+      throw new ServiceUnavailableException('The verification email could not be sent. Check the Zoho Mail API token, account URL, and sender address.');
+    }
+  }
+
+  private createEmailPayload(from: string, fromName: string, email: string, institutionName: string, code: string) {
+    const safeInstitutionName = institutionName.replace(/[&<>"']/g, (character) => ({
       '&': '&amp;',
       '<': '&lt;',
       '>': '&gt;',
       '"': '&quot;',
       "'": '&#39;',
+    })[character] ?? character);
+    const safeFromName = fromName.replace(/[\r\n"<>]/g, '').trim();
+
+    return {
+      fromAddress: `${safeFromName} <${from}>`,
+      toAddress: email,
+      subject: `Verify your email for ${institutionName.replace(/[\r\n]/g, ' ')}`,
+      content: `<p>Your CESMAS verification code for <strong>${safeInstitutionName}</strong> is:</p><p style="font-size:24px;font-weight:bold;letter-spacing:5px">${code}</p><p>This code expires in 15 minutes. If you did not request this, ignore this email.</p>`,
+      mailFormat: 'html',
+      askReceipt: 'no',
     };
-    const safeInstitutionName = institutionName.replace(/[&<>"']/g, (character) => entities[character] ?? character);
+  }
+
+  private async send(apiUrl: string, token: string, payload: ReturnType<EmailService['createEmailPayload']>): Promise<Response> {
     try {
-      await transporter.sendMail({
-        from,
-        to: email,
-        subject: `Verify your email for ${institutionName.replace(/[\r\n]/g, ' ')}`,
-        text: `Your CESMAS verification code is ${code}. It expires in 15 minutes.`,
-        html: `<p>Your CESMAS verification code for <strong>${safeInstitutionName}</strong> is:</p><p style="font-size:24px;font-weight:bold;letter-spacing:5px">${code}</p><p>This code expires in 15 minutes. If you did not request this, ignore this email.</p>`,
+      return await fetch(apiUrl, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Zoho-oauthtoken ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
       });
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
-      this.logger.error(`Institution verification email delivery failed: ${detail}`);
-      throw new ServiceUnavailableException('The verification email could not be sent. Check the SMTP settings and try again.');
+      this.logger.error(`Zoho Mail API request failed: ${detail}`);
+      throw new ServiceUnavailableException('The verification email could not be sent. Check the Zoho Mail API settings and try again.');
     }
+  }
+
+  private async getAccessToken(): Promise<string> {
+    if (!this.cachedAccessToken) {
+      const configuredToken = this.config.get<string>('ZOHO_MAIL_API_TOKEN')?.trim();
+      if (configuredToken) {
+        this.cachedAccessToken = configuredToken.replace(/^Zoho-oauthtoken\s+/i, '');
+        this.accessTokenExpiresAt = Number.POSITIVE_INFINITY;
+      }
+    }
+    if (this.cachedAccessToken && Date.now() < this.accessTokenExpiresAt) return this.cachedAccessToken;
+    if (this.hasRefreshConfig()) return this.refreshAccessToken();
+    throw new ServiceUnavailableException('Zoho Mail API access token is missing or expired. Configure OAuth refresh settings.');
+  }
+
+  private hasRefreshConfig(): boolean {
+    return Boolean(
+      this.config.get<string>('ZOHO_MAIL_CLIENT_ID')?.trim()
+      && this.config.get<string>('ZOHO_MAIL_CLIENT_SECRET')?.trim()
+      && this.config.get<string>('ZOHO_MAIL_REFRESH_TOKEN')?.trim()
+      && this.config.get<string>('ZOHO_MAIL_TOKEN_URL')?.trim(),
+    );
+  }
+
+  private async refreshAccessToken(): Promise<string> {
+    if (this.refreshInFlight) return this.refreshInFlight;
+    const request = this.requestNewAccessToken();
+    this.refreshInFlight = request;
+    try {
+      return await request;
+    } finally {
+      if (this.refreshInFlight === request) this.refreshInFlight = undefined;
+    }
+  }
+
+  private async requestNewAccessToken(): Promise<string> {
+    const tokenUrl = this.config.getOrThrow<string>('ZOHO_MAIL_TOKEN_URL').trim();
+    const url = new URL(tokenUrl);
+    url.searchParams.set('refresh_token', this.config.getOrThrow<string>('ZOHO_MAIL_REFRESH_TOKEN').trim());
+    url.searchParams.set('grant_type', 'refresh_token');
+    url.searchParams.set('client_id', this.config.getOrThrow<string>('ZOHO_MAIL_CLIENT_ID').trim());
+    url.searchParams.set('client_secret', this.config.getOrThrow<string>('ZOHO_MAIL_CLIENT_SECRET').trim());
+
+    let response: Response;
+    try {
+      response = await fetch(url, { method: 'POST' });
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      this.logger.error(`Zoho OAuth token refresh failed: ${detail}`);
+      throw new ServiceUnavailableException('Zoho Mail OAuth token refresh failed. Check the OAuth settings and try again.');
+    }
+    if (!response.ok) {
+      this.logger.error(`Zoho OAuth token endpoint returned HTTP ${response.status}`);
+      throw new ServiceUnavailableException('Zoho Mail OAuth token refresh failed. Check the OAuth settings and try again.');
+    }
+
+    const result = await response.json() as ZohoTokenResponse;
+    if (typeof result.access_token !== 'string' || result.access_token.length === 0) {
+      this.logger.error('Zoho OAuth token endpoint returned no access token');
+      throw new ServiceUnavailableException('Zoho Mail OAuth token refresh failed. Check the OAuth settings and try again.');
+    }
+
+    const expiresIn = typeof result.expires_in === 'number' ? result.expires_in : 3600;
+    this.cachedAccessToken = result.access_token;
+    this.accessTokenExpiresAt = Date.now() + Math.max(0, expiresIn - 60) * 1000;
+    return this.cachedAccessToken;
   }
 }

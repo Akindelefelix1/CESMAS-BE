@@ -20,13 +20,19 @@ services:
         generateValue: true
       - key: FRONTEND_ORIGINS
         value: https://cesmas.onrender.com
-      - key: SMTP_HOST
+      - key: ZOHO_MAIL_API_TOKEN
         sync: false
-      - key: SMTP_PORT
+      - key: ZOHO_MAIL_API_URL
         sync: false
-      - key: SMTP_USER
+      - key: ZOHO_MAIL_FROM
         sync: false
-      - key: SMTP_PASSWORD
+      - key: ZOHO_MAIL_FROM_NAME
         sync: false
-      - key: SMTP_FROM
+      - key: ZOHO_MAIL_CLIENT_ID
+        sync: false
+      - key: ZOHO_MAIL_CLIENT_SECRET
+        sync: false
+      - key: ZOHO_MAIL_REFRESH_TOKEN
+        sync: false
+      - key: ZOHO_MAIL_TOKEN_URL
         sync: false

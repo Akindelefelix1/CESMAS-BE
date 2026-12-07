@@ -1,5 +1,5 @@
 import { plainToInstance } from 'class-transformer';
-import { IsInt, IsOptional, IsString, Max, Min, validateSync, IsUrl } from 'class-validator';
+import { IsEmail, IsInt, IsOptional, IsString, IsUrl, Max, Min, validateSync } from 'class-validator';
 
 class EnvironmentVariables {
   @IsString() NODE_ENV = 'development';
@@ -13,11 +13,14 @@ class EnvironmentVariables {
   @IsString() JWT_ACCESS_SECRET!: string;
   @IsString() JWT_REFRESH_SECRET!: string;
   @IsString() FRONTEND_ORIGINS = 'http://localhost:5173,https://cesmas.onrender.com';
-  @IsOptional() @IsString() SMTP_HOST?: string;
-  @IsOptional() @IsInt() @Min(1) @Max(65535) SMTP_PORT?: number;
-  @IsOptional() @IsString() SMTP_USER?: string;
-  @IsOptional() @IsString() SMTP_PASSWORD?: string;
-  @IsOptional() @IsString() SMTP_FROM?: string;
+  @IsOptional() @IsString() ZOHO_MAIL_API_TOKEN?: string;
+  @IsOptional() @IsUrl() ZOHO_MAIL_API_URL?: string;
+  @IsOptional() @IsEmail() ZOHO_MAIL_FROM?: string;
+  @IsOptional() @IsString() ZOHO_MAIL_FROM_NAME?: string;
+  @IsOptional() @IsString() ZOHO_MAIL_CLIENT_ID?: string;
+  @IsOptional() @IsString() ZOHO_MAIL_CLIENT_SECRET?: string;
+  @IsOptional() @IsString() ZOHO_MAIL_REFRESH_TOKEN?: string;
+  @IsOptional() @IsUrl() ZOHO_MAIL_TOKEN_URL?: string;
 }
 
 export function validateEnvironment(values: Record<string, unknown>): Record<string, unknown> {
@@ -32,14 +35,29 @@ export function validateEnvironment(values: Record<string, unknown>): Record<str
   if (!['development', 'test', 'production'].includes(env.NODE_ENV)) throw new Error('NODE_ENV must be development, test, or production');
   if (!env.DATABASE_URL.startsWith('postgresql://') && !env.DATABASE_URL.startsWith('postgres://')) throw new Error('DATABASE_URL must be a PostgreSQL connection URL');
   if (!env.DATABASE_URL_UNPOOLED.startsWith('postgresql://') && !env.DATABASE_URL_UNPOOLED.startsWith('postgres://')) throw new Error('DATABASE_URL_UNPOOLED must be a PostgreSQL connection URL');
-  const smtpValues = [values.SMTP_HOST, values.SMTP_PORT, values.SMTP_USER, values.SMTP_PASSWORD, values.SMTP_FROM];
-  if (smtpValues.some((value) => value !== undefined && String(value).trim() !== '') && smtpValues.some((value) => value === undefined || String(value).trim() === '')) {
-    throw new Error('SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD, and SMTP_FROM must be configured together');
+  const zohoMailValues = [
+    values.ZOHO_MAIL_API_TOKEN,
+    values.ZOHO_MAIL_API_URL,
+    values.ZOHO_MAIL_FROM,
+    values.ZOHO_MAIL_FROM_NAME,
+  ];
+  const configuredZohoMailValues = zohoMailValues.filter((value) => value !== undefined && String(value).trim() !== '').length;
+  if (configuredZohoMailValues > 0 && configuredZohoMailValues !== zohoMailValues.length) {
+    throw new Error('ZOHO_MAIL_API_TOKEN, ZOHO_MAIL_API_URL, ZOHO_MAIL_FROM, and ZOHO_MAIL_FROM_NAME must be configured together');
+  }
+  const zohoOAuthValues = [
+    values.ZOHO_MAIL_CLIENT_ID,
+    values.ZOHO_MAIL_CLIENT_SECRET,
+    values.ZOHO_MAIL_REFRESH_TOKEN,
+    values.ZOHO_MAIL_TOKEN_URL,
+  ];
+  const configuredZohoOAuthValues = zohoOAuthValues.filter((value) => value !== undefined && String(value).trim() !== '').length;
+  if (configuredZohoOAuthValues > 0 && configuredZohoOAuthValues !== zohoOAuthValues.length) {
+    throw new Error('ZOHO_MAIL_CLIENT_ID, ZOHO_MAIL_CLIENT_SECRET, ZOHO_MAIL_REFRESH_TOKEN, and ZOHO_MAIL_TOKEN_URL must be configured together');
   }
   return {
     ...values,
     port: env.PORT,
     frontendOrigins: env.FRONTEND_ORIGINS.split(',').map((origin) => origin.trim().replace(/\/+$/, '')).filter(Boolean),
-    SMTP_PORT: env.SMTP_PORT,
   };
 }
