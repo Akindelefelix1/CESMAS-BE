@@ -2,6 +2,6 @@ services:
   - type: web
     name: cesmas-api
     runtime: node
-    buildCommand: npm ci && npm run prisma:generate && npm run build
+    buildCommand: npm ci --include=dev && npm run prisma:generate && npm run build
     startCommand: npm run prisma:migrate:deploy && npm run start:prod
     healthCheckPath: /api/v1/health
