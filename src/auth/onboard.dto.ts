@@ -1,5 +1,12 @@
 import { ApiProperty } from '@nestjs/swagger';
+import { Transform } from 'class-transformer';
 import { IsEmail, IsIn, IsInt, IsOptional, IsString, IsUrl, Length, Matches, Max, Min, MinLength } from 'class-validator';
+
+const blankToUndefined = Transform(({ value }) => {
+  if (typeof value !== 'string') return value;
+  const trimmed = value.trim();
+  return trimmed === '' ? undefined : trimmed;
+});
 
 export class OnboardInstitutionDto {
   @ApiProperty({ example: 'Cephas University' }) @IsString() @MinLength(2) institutionName!: string;
@@ -9,14 +16,14 @@ export class OnboardInstitutionDto {
   @ApiProperty({ example: 'NG' }) @IsString() @Length(2, 2) @Matches(/^[A-Za-z]{2}$/) countryCode!: string;
   @ApiProperty() @IsEmail() contactEmail!: string;
   @ApiProperty() @IsString() @MinLength(7) phone!: string;
-  @ApiProperty({ required: false }) @IsOptional() @IsUrl({ require_tld: false }) website?: string;
-  @ApiProperty({ required: false }) @IsOptional() @IsString() @MinLength(2) legalName?: string;
-  @ApiProperty({ required: false }) @IsOptional() @IsString() registrationNumber?: string;
+  @ApiProperty({ required: false }) @IsOptional() @blankToUndefined @IsUrl({ require_tld: false }) website?: string;
+  @ApiProperty({ required: false }) @IsOptional() @blankToUndefined @IsString() @MinLength(2) legalName?: string;
+  @ApiProperty({ required: false }) @IsOptional() @blankToUndefined @IsString() registrationNumber?: string;
   @ApiProperty() @IsString() @MinLength(3) addressLine1!: string;
-  @ApiProperty({ required: false }) @IsOptional() @IsString() addressLine2?: string;
+  @ApiProperty({ required: false }) @IsOptional() @blankToUndefined @IsString() addressLine2?: string;
   @ApiProperty() @IsString() @MinLength(2) city!: string;
   @ApiProperty() @IsString() @MinLength(2) state!: string;
-  @ApiProperty({ required: false }) @IsOptional() @IsString() postalCode?: string;
+  @ApiProperty({ required: false }) @IsOptional() @blankToUndefined @IsString() postalCode?: string;
   @ApiProperty({ example: 'Africa/Lagos' }) @IsString() timezone!: string;
   @ApiProperty({ example: 'NGN' }) @IsString() @Length(3, 3) @Matches(/^[A-Z]{3}$/) currency!: string;
   @ApiProperty({ example: 9, minimum: 1, maximum: 12 }) @IsInt() @Min(1) @Max(12) academicYearStartMonth!: number;
