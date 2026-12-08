@@ -21,7 +21,7 @@ export class AuthService {
     private readonly email: EmailService,
   ) {}
 
-  async login(email: string, password: string) {
+  async login(email: string, password: string, rememberMe = false) {
     const candidates = await this.prisma.user.findMany({
       where: {
         email: email.trim().toLowerCase(),
@@ -35,7 +35,7 @@ export class AuthService {
     if (matches.length > 1) throw new BadRequestException('This email and password match more than one institution account. Contact CESMAS support for help signing in.');
     const user = matches[0];
     if (!user) throw new UnauthorizedException('Invalid email or password');
-    const session = await this.issue(user);
+    const session = await this.issue(user, rememberMe);
     if (user.loginEmailAlerts) void this.sendLoginAlert(user.id, user.email, user.name, user.institution.name);
     return session;
   }
@@ -63,6 +63,7 @@ export class AuthService {
   }
 
   async updateRolePermissions(userId: string, input: { role?: unknown; modules?: unknown }) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new BadRequestException('Provide a valid role permission request.');
     const actor = await this.prisma.user.findUnique({ where: { id: userId }, select: { institutionId: true, active: true, role: true } });
     if (!actor?.active) throw new UnauthorizedException();
     if (actor.role !== 'Institution Administrator') throw new ForbiddenException('Only an Institution Administrator can manage role permissions.');
@@ -77,11 +78,15 @@ export class AuthService {
       const row = value as Record<string, unknown>;
       if (typeof row.path !== 'string' || !allowedPaths.has(row.path) || seen.has(row.path)) throw new BadRequestException(`modules[${index}].path is invalid or duplicated.`);
       for (const field of ['view', 'create', 'approve', 'export']) if (typeof row[field] !== 'boolean') throw new BadRequestException(`modules[${index}].${field} must be a boolean.`);
+      if (row.view === false && (row.create === true || row.approve === true || row.export === true)) throw new BadRequestException(`modules[${index}] cannot grant actions when view access is disabled.`);
       seen.add(row.path);
       return { institutionId: actor.institutionId, role, modulePath: row.path, view: row.view as boolean, create: row.create as boolean, approve: row.approve as boolean, export: row.export as boolean };
     });
     if (seen.size !== systemModules.length) throw new BadRequestException('Permission settings must include every system tab exactly once.');
-    if (role === 'Institution Administrator' && rows.find((row) => row.modulePath === '/administration')?.view === false) throw new BadRequestException('The Institution Administrator role must retain access to Administration.');
+    if (role === 'Institution Administrator') {
+      const adminAccess = rows.find((row) => row.modulePath === '/administration');
+      if (adminAccess?.view !== true || adminAccess.create !== true) throw new BadRequestException('The Institution Administrator role must retain view and user-management access to Administration.');
+    }
     await this.prisma.$transaction(async (tx) => {
       await tx.institutionRolePermission.deleteMany({ where: { institutionId: actor.institutionId, role } });
       await tx.institutionRolePermission.createMany({ data: rows });
@@ -106,22 +111,23 @@ export class AuthService {
   }
 
   async listInstitutionMembers(userId: string) {
-    const actor = await this.prisma.user.findUnique({ where: { id: userId }, select: { institutionId: true, active: true } });
+    const actor = await this.prisma.user.findUnique({ where: { id: userId }, select: { institutionId: true, active: true, role: true } });
     if (!actor?.active) throw new UnauthorizedException();
-    await this.assertModulePermission(userId, '/administration', 'view');
+    if (actor.role !== 'Institution Administrator') await this.assertModulePermission(userId, '/administration', 'view');
     const users = await this.prisma.user.findMany({ where: { institutionId: actor.institutionId }, select: { id: true, name: true, email: true, role: true, active: true }, orderBy: [{ name: 'asc' }] });
     const invitations = await this.prisma.invitation.findMany({ where: { institutionId: actor.institutionId, acceptedAt: null, expiresAt: { gt: new Date() } }, select: { id: true, email: true, role: true, expiresAt: true, createdAt: true }, orderBy: { createdAt: 'desc' } });
     return { members: users, invitations };
   }
 
   async inviteInstitutionMember(userId: string, input: { email?: unknown; role?: unknown }) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new BadRequestException('Provide a valid invitation request.');
     const actor = await this.prisma.user.findUnique({ where: { id: userId }, include: { institution: { select: { id: true, name: true } } } });
     if (!actor?.active) throw new UnauthorizedException();
     await this.assertModulePermission(userId, '/administration', 'create');
     const email = typeof input.email === 'string' ? input.email.trim().toLowerCase() : '';
     const role = typeof input.role === 'string' ? input.role.trim() : '';
     const allowedRoles = ['Institution Administrator', 'Registrar', 'Vice Chancellor', 'Dean', 'HOD', 'Class Tutor', 'Lecturer', 'Course Adviser', 'Finance Officer', 'Bursar', 'HR Officer', 'Librarian', 'Research Officer', 'QA Officer', 'ICT Administrator'];
-    if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) throw new BadRequestException('Enter a valid email address.');
+    if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BadRequestException('Enter a valid email address.');
     if (!allowedRoles.includes(role)) throw new BadRequestException('Choose a valid institution role.');
     if (role === 'Institution Administrator' && actor.role !== 'Institution Administrator') throw new ForbiddenException('Only an Institution Administrator can invite another administrator.');
     const member = await this.prisma.user.findUnique({ where: { institutionId_email: { institutionId: actor.institutionId, email } } });
@@ -136,9 +142,10 @@ export class AuthService {
   }
 
   async updateInstitutionMember(actorId: string, memberId: string, input: { role?: unknown; active?: unknown }) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new BadRequestException('Provide a valid member update.');
     const actor = await this.prisma.user.findUnique({ where: { id: actorId }, select: { institutionId: true, active: true, role: true } });
     if (!actor?.active) throw new UnauthorizedException();
-    await this.assertModulePermission(actorId, '/administration', 'create');
+    if (actor.role !== 'Institution Administrator') await this.assertModulePermission(actorId, '/administration', 'create');
     const data: { role?: string; active?: boolean } = {};
     const allowedRoles = ['Institution Administrator', 'Registrar', 'Vice Chancellor', 'Dean', 'HOD', 'Class Tutor', 'Lecturer', 'Course Adviser', 'Finance Officer', 'Bursar', 'HR Officer', 'Librarian', 'Research Officer', 'QA Officer', 'ICT Administrator'];
     if (input.role !== undefined) {
@@ -163,12 +170,14 @@ export class AuthService {
   }
 
   async acceptInstitutionInvitation(input: { token?: unknown; name?: unknown; password?: unknown }) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new BadRequestException('Provide a valid invitation response.');
     const token = typeof input.token === 'string' ? input.token.trim() : '';
     const name = typeof input.name === 'string' ? input.name.trim() : '';
     const password = typeof input.password === 'string' ? input.password : '';
     if (token.length !== 64 || !/^[a-f0-9]{64}$/.test(token)) throw new BadRequestException('This invitation link is invalid.');
     if (name.length < 2 || name.length > 120) throw new BadRequestException('Enter your full name.');
     if (password.length < 12) throw new BadRequestException('Password must contain at least 12 characters.');
+    if (password.length > 1024) throw new BadRequestException('Password must be no longer than 1024 characters.');
     const invitation = await this.prisma.invitation.findUnique({ where: { tokenHash: this.hash(token) }, include: { institution: { select: { name: true } } } });
     if (!invitation || invitation.acceptedAt || invitation.expiresAt <= new Date()) throw new BadRequestException('This invitation is invalid or has expired. Ask your institution administrator to send another.');
     const passwordHash = await argon2.hash(password);
@@ -376,20 +385,20 @@ export class AuthService {
     }
   }
 
-  private async issue(user: { id: string; email: string; name: string; role: string }) {
+  private async issue(user: { id: string; email: string; name: string; role: string }, rememberMe = false) {
     const payload = { sub: user.id, email: user.email, role: user.role };
     const accessToken = await this.jwt.signAsync(payload, { expiresIn: '15m' });
-    const refreshToken = await this.jwt.signAsync(payload, { secret: this.config.getOrThrow<string>('JWT_REFRESH_SECRET'), expiresIn: '7d' });
+    const refreshToken = await this.jwt.signAsync({ ...payload, rememberMe }, { secret: this.config.getOrThrow<string>('JWT_REFRESH_SECRET'), expiresIn: rememberMe ? '30d' : '7d' });
     await this.prisma.user.update({ where: { id: user.id }, data: { refreshHash: this.hash(refreshToken) } });
     return { accessToken, refreshToken, user: { id: user.id, email: user.email, name: user.name, role: user.role } };
   }
 
   async refresh(token: string) {
     try {
-      const data = await this.jwt.verifyAsync<{ sub: string }>(token, { secret: this.config.getOrThrow<string>('JWT_REFRESH_SECRET') });
+      const data = await this.jwt.verifyAsync<{ sub: string; rememberMe?: boolean }>(token, { secret: this.config.getOrThrow<string>('JWT_REFRESH_SECRET') });
       const user = await this.prisma.user.findUnique({ where: { id: data.sub } });
       if (!user?.active || user.refreshHash !== this.hash(token)) throw new UnauthorizedException();
-      return this.issue(user);
+      return this.issue(user, data.rememberMe === true);
     } catch { throw new UnauthorizedException('Refresh token is invalid or expired'); }
   }
 

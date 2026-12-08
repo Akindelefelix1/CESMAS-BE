@@ -50,7 +50,8 @@ const exportPaths: Partial<Record<InstitutionRole, string[]>> = {
 };
 
 export function defaultPermissions(role: string): (typeof systemModules[number] & PermissionFlags)[] {
-  const knownRole = institutionRoles.includes(role as InstitutionRole) ? role as InstitutionRole : 'Institution Administrator';
+  if (!institutionRoles.includes(role as InstitutionRole)) return systemModules.map((module) => ({ ...module, view: false, create: false, approve: false, export: false }));
+  const knownRole = role as InstitutionRole;
   const visible = new Set(visiblePaths[knownRole] ?? []);
   const creates = new Set(createPaths[knownRole] ?? []);
   const approves = new Set(approvePaths[knownRole] ?? []);

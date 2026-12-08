@@ -85,6 +85,12 @@ describe('institution administrator login', () => {
     }));
   });
 
+  it('issues a thirty day rotating refresh token when remember me is selected', async () => {
+    prisma.user.findMany.mockResolvedValue([secondUser]);
+    await auth.login(secondUser.email, 'second-account-password', true);
+    expect(jwt.signAsync).toHaveBeenNthCalledWith(2, expect.objectContaining({ sub: secondUser.id, rememberMe: true }), expect.objectContaining({ expiresIn: '30d' }));
+  });
+
   it('rejects profile names containing only whitespace', async () => {
     await expect(auth.updateProfile('user-one', { name: '   ' })).rejects.toBeInstanceOf(BadRequestException);
     expect(prisma.user.updateMany).not.toHaveBeenCalled();

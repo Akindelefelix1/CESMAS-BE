@@ -13,7 +13,7 @@ import { UnsubscribeLoginAlertsDto, UpdateProfileDto } from './update-profile.dt
 export class AuthController {
   constructor(private readonly auth: AuthService) {}
 
-  @Post('login') login(@Body() dto: LoginDto) { return this.auth.login(dto.email, dto.password); }
+  @Post('login') login(@Body() dto: LoginDto) { return this.auth.login(dto.email, dto.password, dto.rememberMe === true); }
   @Post('login-alerts/unsubscribe') unsubscribeLoginAlerts(@Body() dto: UnsubscribeLoginAlertsDto) { return this.auth.unsubscribeLoginAlerts(dto.token); }
   @Post('invitations/accept') acceptInstitutionInvitation(@Body() body: { token?: unknown; name?: unknown; password?: unknown }) { return this.auth.acceptInstitutionInvitation(body); }
   @Post('institutions') onboard(@Body() dto: OnboardInstitutionDto) { return this.auth.onboardInstitution(dto); }
