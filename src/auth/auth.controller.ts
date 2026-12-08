@@ -13,7 +13,7 @@ import { UnsubscribeLoginAlertsDto, UpdateProfileDto } from './update-profile.dt
 export class AuthController {
   constructor(private readonly auth: AuthService) {}
 
-  @Post('login') login(@Body() dto: LoginDto) { return this.auth.login(dto.email, dto.password, dto.institutionSlug); }
+  @Post('login') login(@Body() dto: LoginDto) { return this.auth.login(dto.email, dto.password); }
   @Post('login-alerts/unsubscribe') unsubscribeLoginAlerts(@Body() dto: UnsubscribeLoginAlertsDto) { return this.auth.unsubscribeLoginAlerts(dto.token); }
   @Post('institutions') onboard(@Body() dto: OnboardInstitutionDto) { return this.auth.onboardInstitution(dto); }
   @Post('institutions/verify-email') verifyInstitutionEmail(@Body() dto: VerifyInstitutionEmailDto) { return this.auth.verifyInstitutionEmail(dto); }
@@ -21,6 +21,8 @@ export class AuthController {
   @Post('refresh') refresh(@Body('refreshToken') token: string) { return this.auth.refresh(token); }
   @UseGuards(JwtAuthGuard) @Get('me') me(@Req() request: AuthenticatedRequest) { return request.authUser; }
   @UseGuards(JwtAuthGuard) @Get('profile') profile(@Req() request: AuthenticatedRequest) { return this.auth.getProfile(request.authUser.sub); }
+  @UseGuards(JwtAuthGuard) @Get('academic-structure') academicStructure(@Req() request: AuthenticatedRequest) { return this.auth.getAcademicStructure(request.authUser.sub); }
+  @UseGuards(JwtAuthGuard) @Patch('academic-structure') updateAcademicStructure(@Req() request: AuthenticatedRequest, @Body() body: unknown) { return this.auth.updateAcademicStructure(request.authUser.sub, body); }
   @UseGuards(JwtAuthGuard) @Patch('profile') updateProfile(@Req() request: AuthenticatedRequest, @Body() dto: UpdateProfileDto) { return this.auth.updateProfile(request.authUser.sub, dto); }
   @UseGuards(JwtAuthGuard) @Post('logout') logout(@Req() request: AuthenticatedRequest) { return this.auth.logout(request.authUser.sub); }
 }

@@ -64,24 +64,24 @@ describe('institution administrator login', () => {
     expect(email.sendLoginAlert).toHaveBeenCalledWith(secondUser.email, secondUser.name, secondUser.institution.name, expect.stringMatching(/^user-two\./));
   });
 
-  it('asks for the institution workspace when identical credentials match multiple accounts', async () => {
+  it('asks CESMAS support to resolve identical credentials shared by multiple institution accounts', async () => {
     const sharedPassword = 'shared-account-password';
     const userA = await makeUser('user-a', sharedPassword, 'university-a');
     const userB = await makeUser('user-b', sharedPassword, 'university-b');
     prisma.user.findMany.mockResolvedValue([userA, userB]);
 
-    await expect(auth.login(userA.email, sharedPassword)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(auth.login(userA.email, sharedPassword)).rejects.toThrow('Contact CESMAS support');
     expect(prisma.user.update).not.toHaveBeenCalled();
   });
 
-  it('uses the optional institution workspace slug to disambiguate a shared email', async () => {
+  it('authenticates with email and password without an institution workspace field', async () => {
     prisma.user.findMany.mockResolvedValue([secondUser]);
 
-    const session = await auth.login(secondUser.email, 'second-account-password', ' SECOND-UNIVERSITY ');
+    const session = await auth.login(secondUser.email, 'second-account-password');
 
     expect(session.user.id).toBe(secondUser.id);
     expect(prisma.user.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: expect.objectContaining({ institution: { slug: 'second-university' } }),
+      where: { email: secondUser.email, active: true },
     }));
   });
 

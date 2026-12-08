@@ -34,8 +34,17 @@ model Institution {
   users     User[]
   invitations Invitation[]
   emailVerification InstitutionEmailVerification?
+  academicConfig InstitutionAcademicConfig?
 
   @@map("institutions")
+}
+
+model InstitutionAcademicConfig {
+  institutionId String @id @db.Uuid @map("institution_id")
+  institution Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  data Json @default("{}")
+  updatedAt DateTime @updatedAt @map("updated_at")
+  @@map("institution_academic_config")
 }
 
 model User {
