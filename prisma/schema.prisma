@@ -35,6 +35,7 @@ model Institution {
   invitations Invitation[]
   emailVerification InstitutionEmailVerification?
   academicConfig InstitutionAcademicConfig?
+  rolePermissions InstitutionRolePermission[]
 
   @@map("institutions")
 }
@@ -45,6 +46,23 @@ model InstitutionAcademicConfig {
   data Json @default("{}")
   updatedAt DateTime @updatedAt @map("updated_at")
   @@map("institution_academic_config")
+}
+
+model InstitutionRolePermission {
+  id            String @id @default(uuid()) @db.Uuid
+  institutionId String @db.Uuid @map("institution_id")
+  institution   Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  role          String
+  modulePath    String @map("module_path")
+  view          Boolean @default(false)
+  create        Boolean @default(false)
+  approve       Boolean @default(false)
+  export        Boolean @default(false)
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  @@unique([institutionId, role, modulePath])
+  @@index([institutionId, role])
+  @@map("institution_role_permissions")
 }
 
 model User {

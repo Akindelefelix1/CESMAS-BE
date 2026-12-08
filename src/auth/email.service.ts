@@ -44,6 +44,22 @@ export class EmailService {
     }
   }
 
+  async sendInstitutionInvitation(email: string, institutionName: string, inviterName: string, role: string, token: string): Promise<void> {
+    const apiUrl = this.config.get<string>('ZOHO_MAIL_API_URL')?.trim();
+    const from = this.config.get<string>('ZOHO_MAIL_FROM')?.trim();
+    const fromName = this.config.get<string>('ZOHO_MAIL_FROM_NAME')?.trim();
+    if (!apiUrl || !from || !fromName) throw new ServiceUnavailableException('Zoho Mail API is not configured. Contact the system administrator.');
+    const origins = this.config.get<string[]>('frontendOrigins') ?? ['https://cesmas.onrender.com'];
+    const inviteUrl = new URL('/institution/invitation/accept', origins[0] ?? 'https://cesmas.onrender.com');
+    inviteUrl.searchParams.set('token', token);
+    const escape = (value: string) => value.replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character] ?? character);
+    const payload = { fromAddress: from, toAddress: email, subject: `Invitation to join ${institutionName.replace(/[\r\n]/g, ' ')}`,
+      content: `<p>Hello,</p><p>${escape(inviterName)} invited you to join <strong>${escape(institutionName)}</strong> on CESMAS as <strong>${escape(role)}</strong>.</p><p><a href="${inviteUrl.toString()}">Accept your invitation</a> and set up your account. This secure link expires in 7 days.</p><p>If you were not expecting this invitation, you can ignore this email.</p><p>Regards,<br><strong>${escape(fromName)}</strong></p>`, mailFormat: 'html', askReceipt: 'no' };
+    let response = await this.send(apiUrl, await this.getAccessToken(), payload);
+    if (response.status === 401 && this.hasRefreshConfig()) response = await this.send(apiUrl, await this.refreshAccessToken(), payload);
+    if (!response.ok) { this.logger.error(`Zoho Mail API returned HTTP ${response.status} while sending an institution invitation`); throw new ServiceUnavailableException('The invitation email could not be sent. Check the Zoho Mail API settings.'); }
+  }
+
   async sendLoginAlert(email: string, administratorName: string, institutionName: string, unsubscribeToken: string): Promise<void> {
     const apiUrl = this.config.get<string>('ZOHO_MAIL_API_URL')?.trim();
     const from = this.config.get<string>('ZOHO_MAIL_FROM')?.trim();

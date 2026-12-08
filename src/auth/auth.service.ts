@@ -2,13 +2,14 @@ import { BadRequestException, ConflictException, ForbiddenException, HttpExcepti
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import * as argon2 from 'argon2';
-import { createHash, createHmac, randomInt, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { PrismaService } from '../database/prisma.service';
 import type { OnboardInstitutionDto } from './onboard.dto';
 import type { ResendInstitutionVerificationDto, VerifyInstitutionEmailDto } from './verify-institution-email.dto';
 import type { UpdateProfileDto } from './update-profile.dto';
 import { isDisposableEmail } from './disposable-email';
 import { EmailService } from './email.service';
+import { effectivePermissions, institutionRoles, systemModules, type PermissionFlags } from './role-permissions';
 
 @Injectable()
 export class AuthService {
@@ -45,15 +46,158 @@ export class AuthService {
     return this.profileResponse(user);
   }
 
+  async getAccessPolicy(userId: string) {
+    const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { institutionId: true, active: true, role: true } });
+    if (!user?.active) throw new UnauthorizedException();
+    const saved = await this.prisma.institutionRolePermission.findMany({ where: { institutionId: user.institutionId, role: user.role }, select: { modulePath: true, view: true, create: true, approve: true, export: true } });
+    return { role: user.role, modules: effectivePermissions(user.role, saved) };
+  }
+
+  async getRolePermissions(userId: string, role: string) {
+    const actor = await this.prisma.user.findUnique({ where: { id: userId }, select: { institutionId: true, active: true, role: true } });
+    if (!actor?.active) throw new UnauthorizedException();
+    if (actor.role !== 'Institution Administrator') throw new ForbiddenException('Only an Institution Administrator can manage role permissions.');
+    if (!institutionRoles.includes(role as typeof institutionRoles[number])) throw new BadRequestException('Choose a valid institution role.');
+    const saved = await this.prisma.institutionRolePermission.findMany({ where: { institutionId: actor.institutionId, role }, select: { modulePath: true, view: true, create: true, approve: true, export: true } });
+    return { role, modules: effectivePermissions(role, saved) };
+  }
+
+  async updateRolePermissions(userId: string, input: { role?: unknown; modules?: unknown }) {
+    const actor = await this.prisma.user.findUnique({ where: { id: userId }, select: { institutionId: true, active: true, role: true } });
+    if (!actor?.active) throw new UnauthorizedException();
+    if (actor.role !== 'Institution Administrator') throw new ForbiddenException('Only an Institution Administrator can manage role permissions.');
+    const role = typeof input.role === 'string' ? input.role : '';
+    if (!institutionRoles.includes(role as typeof institutionRoles[number])) throw new BadRequestException('Choose a valid institution role.');
+    if (!Array.isArray(input.modules) || input.modules.length !== systemModules.length) throw new BadRequestException('Provide permission settings for every system tab.');
+    const modules = input.modules as unknown[];
+    const allowedPaths = new Set<string>(systemModules.map((item) => item.path));
+    const seen = new Set<string>();
+    const rows = modules.map((value, index) => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) throw new BadRequestException(`modules[${index}] must be an object.`);
+      const row = value as Record<string, unknown>;
+      if (typeof row.path !== 'string' || !allowedPaths.has(row.path) || seen.has(row.path)) throw new BadRequestException(`modules[${index}].path is invalid or duplicated.`);
+      for (const field of ['view', 'create', 'approve', 'export']) if (typeof row[field] !== 'boolean') throw new BadRequestException(`modules[${index}].${field} must be a boolean.`);
+      seen.add(row.path);
+      return { institutionId: actor.institutionId, role, modulePath: row.path, view: row.view as boolean, create: row.create as boolean, approve: row.approve as boolean, export: row.export as boolean };
+    });
+    if (seen.size !== systemModules.length) throw new BadRequestException('Permission settings must include every system tab exactly once.');
+    if (role === 'Institution Administrator' && rows.find((row) => row.modulePath === '/administration')?.view === false) throw new BadRequestException('The Institution Administrator role must retain access to Administration.');
+    await this.prisma.$transaction(async (tx) => {
+      await tx.institutionRolePermission.deleteMany({ where: { institutionId: actor.institutionId, role } });
+      await tx.institutionRolePermission.createMany({ data: rows });
+    });
+    return { role, modules: rows.map((item) => ({ path: item.modulePath, label: systemModules.find((module) => module.path === item.modulePath)?.label ?? item.modulePath, view: item.view, create: item.create, approve: item.approve, export: item.export })) };
+  }
+
+  private async assertModulePermission(userId: string, modulePath: string, action: keyof PermissionFlags) {
+    const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { institutionId: true, active: true, role: true } });
+    if (!user?.active) throw new UnauthorizedException();
+    const override = await this.prisma.institutionRolePermission.findUnique({ where: { institutionId_role_modulePath: { institutionId: user.institutionId, role: user.role, modulePath } }, select: { view: true, create: true, approve: true, export: true } });
+    const flags = override ?? effectivePermissions(user.role, []).find((item) => item.path === modulePath);
+    if (!flags?.[action]) throw new ForbiddenException(`Your role does not have ${action} access to ${systemModules.find((item) => item.path === modulePath)?.label ?? modulePath}.`);
+  }
+
+  private async hasModulePermission(userId: string, modulePath: string, action: keyof PermissionFlags): Promise<boolean> {
+    const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { institutionId: true, active: true, role: true } });
+    if (!user?.active) throw new UnauthorizedException();
+    const override = await this.prisma.institutionRolePermission.findUnique({ where: { institutionId_role_modulePath: { institutionId: user.institutionId, role: user.role, modulePath } }, select: { view: true, create: true, approve: true, export: true } });
+    const flags = override ?? effectivePermissions(user.role, []).find((item) => item.path === modulePath);
+    return Boolean(flags?.[action]);
+  }
+
+  async listInstitutionMembers(userId: string) {
+    const actor = await this.prisma.user.findUnique({ where: { id: userId }, select: { institutionId: true, active: true } });
+    if (!actor?.active) throw new UnauthorizedException();
+    await this.assertModulePermission(userId, '/administration', 'view');
+    const users = await this.prisma.user.findMany({ where: { institutionId: actor.institutionId }, select: { id: true, name: true, email: true, role: true, active: true }, orderBy: [{ name: 'asc' }] });
+    const invitations = await this.prisma.invitation.findMany({ where: { institutionId: actor.institutionId, acceptedAt: null, expiresAt: { gt: new Date() } }, select: { id: true, email: true, role: true, expiresAt: true, createdAt: true }, orderBy: { createdAt: 'desc' } });
+    return { members: users, invitations };
+  }
+
+  async inviteInstitutionMember(userId: string, input: { email?: unknown; role?: unknown }) {
+    const actor = await this.prisma.user.findUnique({ where: { id: userId }, include: { institution: { select: { id: true, name: true } } } });
+    if (!actor?.active) throw new UnauthorizedException();
+    await this.assertModulePermission(userId, '/administration', 'create');
+    const email = typeof input.email === 'string' ? input.email.trim().toLowerCase() : '';
+    const role = typeof input.role === 'string' ? input.role.trim() : '';
+    const allowedRoles = ['Institution Administrator', 'Registrar', 'Vice Chancellor', 'Dean', 'HOD', 'Class Tutor', 'Lecturer', 'Course Adviser', 'Finance Officer', 'Bursar', 'HR Officer', 'Librarian', 'Research Officer', 'QA Officer', 'ICT Administrator'];
+    if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) throw new BadRequestException('Enter a valid email address.');
+    if (!allowedRoles.includes(role)) throw new BadRequestException('Choose a valid institution role.');
+    if (role === 'Institution Administrator' && actor.role !== 'Institution Administrator') throw new ForbiddenException('Only an Institution Administrator can invite another administrator.');
+    const member = await this.prisma.user.findUnique({ where: { institutionId_email: { institutionId: actor.institutionId, email } } });
+    if (member) throw new ConflictException(member.active ? 'This person is already an institution member.' : 'This email already has an inactive account. Enable it in Administration.');
+    const existing = await this.prisma.invitation.findFirst({ where: { institutionId: actor.institutionId, email, acceptedAt: null, expiresAt: { gt: new Date() } } });
+    if (existing) throw new ConflictException('An active invitation has already been sent to this email.');
+    const token = randomBytes(32).toString('hex');
+    const invitation = await this.prisma.invitation.create({ data: { institutionId: actor.institutionId, inviterId: actor.id, email, role, tokenHash: this.hash(token), expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000) } });
+    try { await this.email.sendInstitutionInvitation(email, actor.institution.name, actor.name, role, token); }
+    catch (error) { await this.prisma.invitation.delete({ where: { id: invitation.id } }); throw error; }
+    return { id: invitation.id, email, role, expiresAt: invitation.expiresAt };
+  }
+
+  async updateInstitutionMember(actorId: string, memberId: string, input: { role?: unknown; active?: unknown }) {
+    const actor = await this.prisma.user.findUnique({ where: { id: actorId }, select: { institutionId: true, active: true, role: true } });
+    if (!actor?.active) throw new UnauthorizedException();
+    await this.assertModulePermission(actorId, '/administration', 'create');
+    const data: { role?: string; active?: boolean } = {};
+    const allowedRoles = ['Institution Administrator', 'Registrar', 'Vice Chancellor', 'Dean', 'HOD', 'Class Tutor', 'Lecturer', 'Course Adviser', 'Finance Officer', 'Bursar', 'HR Officer', 'Librarian', 'Research Officer', 'QA Officer', 'ICT Administrator'];
+    if (input.role !== undefined) {
+      if (typeof input.role !== 'string' || !allowedRoles.includes(input.role)) throw new BadRequestException('Choose a valid institution role.');
+      data.role = input.role;
+    }
+    if (input.active !== undefined) {
+      if (typeof input.active !== 'boolean') throw new BadRequestException('active must be a boolean.');
+      data.active = input.active;
+    }
+    if (!Object.keys(data).length) throw new BadRequestException('Provide a role or account status update.');
+    const target = await this.prisma.user.findFirst({ where: { id: memberId, institutionId: actor.institutionId } });
+    if (!target) throw new BadRequestException('This member does not belong to your institution.');
+    if (target.role === 'Institution Administrator' && actor.role !== 'Institution Administrator') throw new ForbiddenException('Only an Institution Administrator can change another administrator account.');
+    if (actorId === memberId && (data.active === false || (data.role && data.role !== 'Institution Administrator'))) throw new BadRequestException('You cannot remove your own administrator access.');
+    if (target.role === 'Institution Administrator' && (data.active === false || (data.role && data.role !== 'Institution Administrator'))) {
+      const otherAdmins = await this.prisma.user.count({ where: { institutionId: actor.institutionId, role: 'Institution Administrator', active: true, id: { not: memberId } } });
+      if (otherAdmins === 0) throw new BadRequestException('The institution must retain at least one active administrator.');
+    }
+    const updated = await this.prisma.user.update({ where: { id: memberId }, data, select: { id: true, name: true, email: true, role: true, active: true } });
+    return updated;
+  }
+
+  async acceptInstitutionInvitation(input: { token?: unknown; name?: unknown; password?: unknown }) {
+    const token = typeof input.token === 'string' ? input.token.trim() : '';
+    const name = typeof input.name === 'string' ? input.name.trim() : '';
+    const password = typeof input.password === 'string' ? input.password : '';
+    if (token.length !== 64 || !/^[a-f0-9]{64}$/.test(token)) throw new BadRequestException('This invitation link is invalid.');
+    if (name.length < 2 || name.length > 120) throw new BadRequestException('Enter your full name.');
+    if (password.length < 12) throw new BadRequestException('Password must contain at least 12 characters.');
+    const invitation = await this.prisma.invitation.findUnique({ where: { tokenHash: this.hash(token) }, include: { institution: { select: { name: true } } } });
+    if (!invitation || invitation.acceptedAt || invitation.expiresAt <= new Date()) throw new BadRequestException('This invitation is invalid or has expired. Ask your institution administrator to send another.');
+    const passwordHash = await argon2.hash(password);
+    const user = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.user.create({ data: { institutionId: invitation.institutionId, email: invitation.email, name, role: invitation.role, passwordHash, active: true } });
+      await tx.invitation.update({ where: { id: invitation.id }, data: { acceptedAt: new Date() } });
+      return created;
+    }).catch((error: unknown) => { if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002') throw new ConflictException('An account already exists for this invitation email. Sign in or contact your institution administrator.'); throw error; });
+    return { ...(await this.issue(user)), institutionName: invitation.institution.name };
+  }
+
   async getAcademicStructure(userId: string) {
     const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { institutionId: true, active: true, name: true, role: true } });
     if (!user?.active) throw new UnauthorizedException();
+    await this.assertModulePermission(userId, '/academics', 'view');
     const config = await this.prisma.institutionAcademicConfig.findUnique({ where: { institutionId: user.institutionId } });
     const data = (config?.data ?? { units: [], departments: [], programmes: [], tutorAssignments: [] }) as Record<string, unknown>;
-    const assignments = Array.isArray(data.tutorAssignments) ? data.tutorAssignments : [];
+    const storedAssignments = Array.isArray(data.tutorAssignments) ? data.tutorAssignments : [];
+    const assignmentIds = storedAssignments.map((item) => item && typeof item === 'object' ? (item as Record<string, unknown>).tutorUserId : undefined).filter((id): id is string => typeof id === 'string');
+    const institutionTutors = assignmentIds.length ? await this.prisma.user.findMany({ where: { institutionId: user.institutionId, active: true, role: 'Class Tutor', id: { in: assignmentIds } }, select: { id: true, name: true } }) : [];
+    const tutorNamesById = new Map(institutionTutors.map((item) => [item.id, item.name]));
+    const assignments = storedAssignments.filter((item) => {
+      if (!item || typeof item !== 'object') return false;
+      const row = item as Record<string, unknown>;
+      return typeof row.tutorUserId === 'string' && tutorNamesById.has(row.tutorUserId);
+    }).map((item) => ({ ...(item as Record<string, unknown>), tutorName: tutorNamesById.get((item as Record<string, unknown>).tutorUserId as string) }));
     const canViewAssignments = ['Institution Administrator', 'Registrar'].includes(user.role);
     const tutorAssignments = canViewAssignments ? assignments : user.role === 'Class Tutor'
-      ? assignments.filter((assignment) => Boolean(assignment && typeof assignment === 'object' && 'tutorName' in assignment && typeof assignment.tutorName === 'string' && assignment.tutorName.trim().toLowerCase() === user.name.trim().toLowerCase()))
+      ? assignments.filter((assignment) => Boolean(assignment && typeof assignment === 'object' && 'tutorUserId' in assignment && assignment.tutorUserId === userId))
       : [];
     return { ...data, tutorAssignments };
   }
@@ -61,19 +205,31 @@ export class AuthService {
   async updateAcademicStructure(userId: string, input: unknown) {
     const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { institutionId: true, active: true, role: true } });
     if (!user?.active) throw new UnauthorizedException();
-    if (!['Institution Administrator', 'Registrar'].includes(user.role)) throw new ForbiddenException('You do not have permission to manage academic structure.');
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new BadRequestException('Academic structure must be an object.');
     const data = input as Record<string, unknown>;
+    const current = await this.prisma.institutionAcademicConfig.findUnique({ where: { institutionId: user.institutionId } });
+    const existing = current?.data && typeof current.data === 'object' && !Array.isArray(current.data) ? current.data as Record<string, unknown> : {};
+    if (!(await this.hasModulePermission(userId, '/academics', 'create'))) {
+      if (user.role === 'Class Tutor' && await this.hasModulePermission(userId, '/teaching-staff', 'create')) return this.updateOwnTutorSchedule(userId, user.institutionId, data, existing);
+      await this.assertModulePermission(userId, '/academics', 'create');
+    }
     const keys = ['units', 'departments', 'programmes', 'tutorAssignments'] as const;
     for (const key of keys) {
       if (data[key] !== undefined && !Array.isArray(data[key])) throw new BadRequestException(`${key} must be a list.`);
       const maximum = key === 'departments' || key === 'programmes' ? 5000 : key === 'units' ? 500 : 1000;
       if (Array.isArray(data[key]) && data[key].length > maximum) throw new BadRequestException(`${key} cannot contain more than ${maximum} records.`);
     }
-    const units = (data.units ?? []) as unknown[];
-    const departments = (data.departments ?? []) as unknown[];
-    const programmes = (data.programmes ?? []) as unknown[];
-    const assignments = (data.tutorAssignments ?? []) as unknown[];
+    const units = (data.units ?? existing.units ?? []) as unknown[];
+    const departments = (data.departments ?? existing.departments ?? []) as unknown[];
+    const programmes = (data.programmes ?? existing.programmes ?? []) as unknown[];
+    let assignments = (data.tutorAssignments ?? existing.tutorAssignments ?? []) as unknown[];
+    if (data.tutorAssignments === undefined && assignments.length) {
+      const candidates = assignments.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && !Array.isArray(item) && typeof (item as Record<string, unknown>).tutorUserId === 'string'));
+      const memberIds = candidates.map((item) => item.tutorUserId as string);
+      const activeTutors = memberIds.length ? await this.prisma.user.findMany({ where: { institutionId: user.institutionId, active: true, role: 'Class Tutor', id: { in: memberIds } }, select: { id: true, name: true } }) : [];
+      const names = new Map(activeTutors.map((item) => [item.id, item.name]));
+      assignments = candidates.filter((item) => names.has(item.tutorUserId as string)).map((item) => ({ ...item, tutorName: names.get(item.tutorUserId as string) }));
+    }
     const rows = (values: unknown[], key: string, required: string[]) => values.map((value, index) => {
       if (!value || typeof value !== 'object' || Array.isArray(value)) throw new BadRequestException(`${key}[${index}] must be an object.`);
       const row = value as Record<string, unknown>;
@@ -83,7 +239,7 @@ export class AuthService {
     const unitRows = rows(units, 'units', ['id', 'name', 'type']);
     const departmentRows = rows(departments, 'departments', ['id', 'name']);
     const programmeRows = rows(programmes, 'programmes', ['id', 'name']);
-    const assignmentRows = rows(assignments, 'tutorAssignments', ['tutorName']);
+    const assignmentRows = rows(assignments, 'tutorAssignments', ['tutorUserId', 'tutorName']);
     const uniqueNames = (records: Record<string, unknown>[], key: string) => {
       const names = records.map((row) => String(row.name).trim().toLowerCase());
       if (new Set(names).size !== names.length) throw new BadRequestException(`${key} names must be unique.`);
@@ -97,16 +253,26 @@ export class AuthService {
     const unitIds = new Set(unitRows.map((row) => row.id));
     const departmentIds = new Set(departmentRows.map((row) => row.id));
     const programmeNames = new Set(programmeRows.map((row) => String(row.name).trim().toLowerCase()));
-    const tutorNames = assignmentRows.map((row) => String(row.tutorName).trim().toLowerCase());
-    if (new Set(tutorNames).size !== tutorNames.length) throw new BadRequestException('Tutor assignments must have unique tutor names.');
-    for (const [key, records, fields, allowed] of [
-      ['units', unitRows, ['parentUnitId'], unitIds],
-      ['departments', departmentRows, ['unitId'], unitIds],
-      ['programmes', programmeRows, ['unitId', 'departmentId'], undefined],
-    ] as const) for (const row of records) for (const field of fields) {
-      const id = row[field];
-      if (id !== undefined && id !== null && id !== '' && (!(typeof id === 'string') || (allowed && !allowed.has(id)) || (field === 'departmentId' && !departmentIds.has(id)))) throw new BadRequestException(`${key}.${field} refers to an unknown record.`);
-      if (field === 'parentUnitId' && id === row.id) throw new BadRequestException('An organizational unit cannot be its own parent.');
+    const tutorIds = assignmentRows.map((row) => row.tutorUserId);
+    if (tutorIds.some((id) => typeof id !== 'string') || new Set(tutorIds).size !== tutorIds.length) throw new BadRequestException('Tutor assignments must have unique institution member IDs.');
+    const tutors = await this.prisma.user.findMany({ where: { institutionId: user.institutionId, active: true, id: { in: tutorIds as string[] }, role: 'Class Tutor' }, select: { id: true, name: true } });
+    if (tutors.length !== tutorIds.length) throw new BadRequestException('Every assigned tutor must be an active Class Tutor in this institution. Invite them through Administration or Teaching staff first.');
+    const tutorById = new Map(tutors.map((tutor) => [tutor.id, tutor]));
+    for (const row of assignmentRows) row.tutorName = tutorById.get(row.tutorUserId as string)?.name;
+    for (const row of unitRows) {
+      const id = row.parentUnitId;
+      if (id !== undefined && id !== null && id !== '' && (typeof id !== 'string' || !unitIds.has(id))) throw new BadRequestException('units.parentUnitId refers to an unknown unit.');
+      if (id === row.id) throw new BadRequestException('An organizational unit cannot be its own parent.');
+    }
+    for (const row of departmentRows) {
+      const id = row.unitId;
+      if (id !== undefined && id !== null && id !== '' && (typeof id !== 'string' || !unitIds.has(id))) throw new BadRequestException('departments.unitId refers to an unknown unit.');
+    }
+    for (const row of programmeRows) {
+      const unitId = row.unitId;
+      const departmentId = row.departmentId;
+      if (unitId !== undefined && unitId !== null && unitId !== '' && (typeof unitId !== 'string' || !unitIds.has(unitId))) throw new BadRequestException('programmes.unitId refers to an unknown unit.');
+      if (departmentId !== undefined && departmentId !== null && departmentId !== '' && (typeof departmentId !== 'string' || !departmentIds.has(departmentId))) throw new BadRequestException('programmes.departmentId refers to an unknown department.');
     }
     for (const unit of unitRows) {
       const seen = new Set([unit.id]);
@@ -132,6 +298,37 @@ export class AuthService {
     }
     const json = JSON.parse(JSON.stringify({ units, departments, programmes, tutorAssignments: assignments }));
     return (await this.prisma.institutionAcademicConfig.upsert({ where: { institutionId: user.institutionId }, create: { institutionId: user.institutionId, data: json }, update: { data: json } })).data;
+  }
+
+  private async updateOwnTutorSchedule(userId: string, institutionId: string, input: Record<string, unknown>, existing: Record<string, unknown>) {
+    for (const key of ['units', 'departments', 'programmes']) {
+      if (input[key] !== undefined && JSON.stringify(input[key]) !== JSON.stringify(existing[key] ?? [])) throw new ForbiddenException('Class Tutors can only update their own fixed lecture times.');
+    }
+    const stored = Array.isArray(existing.tutorAssignments) ? existing.tutorAssignments : [];
+    const own = stored.find((item) => Boolean(item && typeof item === 'object' && (item as Record<string, unknown>).tutorUserId === userId)) as Record<string, unknown> | undefined;
+    if (!own) throw new ForbiddenException('You do not have an active tutor assignment.');
+    if (!Array.isArray(input.tutorAssignments) || input.tutorAssignments.length !== 1) throw new BadRequestException('Update only your own tutor schedule.');
+    const submitted = input.tutorAssignments[0] as Record<string, unknown>;
+    if (!submitted || submitted.tutorUserId !== userId || JSON.stringify(submitted.programmes) !== JSON.stringify(own.programmes)) throw new ForbiddenException('Class Tutors cannot change tutor identity or programme assignments.');
+    if (!Array.isArray(submitted.fixedLectureTimes) || submitted.fixedLectureTimes.length > 1000) throw new BadRequestException('fixedLectureTimes must be a valid list.');
+    const programmes = Array.isArray(own.programmes) ? own.programmes as string[] : [];
+    const slotIds = new Set<string>();
+    const slots = submitted.fixedLectureTimes.map((value, index) => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) throw new BadRequestException(`fixedLectureTimes[${index}] must be an object.`);
+      const slot = value as Record<string, unknown>;
+      for (const field of ['id', 'title', 'programme', 'cohort', 'day', 'startTime', 'endTime', 'location']) if (typeof slot[field] !== 'string' || !(slot[field] as string).trim() || (slot[field] as string).length > 200) throw new BadRequestException(`fixedLectureTimes[${index}].${field} is invalid.`);
+      if (slotIds.has(slot.id as string)) throw new BadRequestException('Lecture time IDs must be unique.');
+      slotIds.add(slot.id as string);
+      if (!programmes.includes(slot.programme as string) || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(slot.startTime as string) || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(slot.endTime as string) || (slot.endTime as string) <= (slot.startTime as string)) throw new BadRequestException(`fixedLectureTimes[${index}] has an invalid programme or time range.`);
+      return slot;
+    });
+    const member = await this.prisma.user.findFirst({ where: { id: userId, institutionId, active: true, role: 'Class Tutor' }, select: { name: true } });
+    if (!member) throw new UnauthorizedException();
+    const updatedOwn = { ...own, tutorName: member.name, fixedLectureTimes: slots };
+    const tutorAssignments = stored.map((item) => (item as Record<string, unknown>).tutorUserId === userId ? updatedOwn : item);
+    const json = JSON.parse(JSON.stringify({ ...existing, tutorAssignments }));
+    await this.prisma.institutionAcademicConfig.upsert({ where: { institutionId }, create: { institutionId, data: json }, update: { data: json } });
+    return { ...json, tutorAssignments: [updatedOwn] };
   }
 
   async updateProfile(userId: string, input: UpdateProfileDto) {
