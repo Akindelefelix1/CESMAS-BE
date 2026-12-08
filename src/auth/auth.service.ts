@@ -20,18 +20,24 @@ export class AuthService {
     private readonly email: EmailService,
   ) {}
 
-  async login(email: string, password: string) {
-    const user = await this.prisma.user.findFirst({ where: { email: email.trim().toLowerCase() }, include: { institution: true } });
-    if (!user?.active || !(await argon2.verify(user.passwordHash, password))) throw new UnauthorizedException('Invalid email or password');
-    if (user.loginEmailAlerts) {
-      try {
-        const token = this.loginAlertUnsubscribeToken(user.id);
-        await this.email.sendLoginAlert(user.email, user.name, user.institution.name, token);
-      } catch (error) {
-        this.logger.warn(`Could not send login alert for user ${user.id}: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    }
-    return this.issue(user);
+  async login(email: string, password: string, institutionSlug?: string) {
+    const candidates = await this.prisma.user.findMany({
+      where: {
+        email: email.trim().toLowerCase(),
+        active: true,
+        ...(institutionSlug?.trim() ? { institution: { slug: institutionSlug.trim().toLowerCase() } } : {}),
+      },
+      include: { institution: true },
+    });
+    const matches = [];
+    for (const candidate of candidates) if (await argon2.verify(candidate.passwordHash, password)) matches.push(candidate);
+    if (matches.length === 0) throw new UnauthorizedException('Invalid email or password');
+    if (matches.length > 1) throw new BadRequestException('This email and password match more than one institution. Enter your institution workspace URL and try again.');
+    const user = matches[0];
+    if (!user) throw new UnauthorizedException('Invalid email or password');
+    const session = await this.issue(user);
+    if (user.loginEmailAlerts) void this.sendLoginAlert(user.id, user.email, user.name, user.institution.name);
+    return session;
   }
 
   async getProfile(userId: string) {
@@ -41,13 +47,16 @@ export class AuthService {
   }
 
   async updateProfile(userId: string, input: UpdateProfileDto) {
+    const name = input.name?.trim();
+    if (input.name !== undefined && (name?.length ?? 0) < 2) throw new BadRequestException('Name must contain at least two non-space characters.');
     const data = {
-      ...(input.name !== undefined ? { name: input.name.trim() } : {}),
+      ...(name !== undefined ? { name } : {}),
       ...(input.loginEmailAlerts !== undefined ? { loginEmailAlerts: input.loginEmailAlerts } : {}),
     };
     if (Object.keys(data).length === 0) throw new BadRequestException('Provide a profile field to update.');
-    const user = await this.prisma.user.update({ where: { id: userId }, data, include: { institution: { select: { name: true } } } });
-    return this.profileResponse(user);
+    const updated = await this.prisma.user.updateMany({ where: { id: userId, active: true }, data });
+    if (updated.count !== 1) throw new UnauthorizedException();
+    return this.getProfile(userId);
   }
 
   async unsubscribeLoginAlerts(token: string) {
@@ -72,6 +81,14 @@ export class AuthService {
 
   private loginAlertUnsubscribeToken(userId: string): string {
     return `${userId}.${this.loginAlertUnsubscribeSignature(userId)}`;
+  }
+
+  private async sendLoginAlert(userId: string, email: string, name: string, institutionName: string): Promise<void> {
+    try {
+      await this.email.sendLoginAlert(email, name, institutionName, this.loginAlertUnsubscribeToken(userId));
+    } catch (error) {
+      this.logger.warn(`Could not send login alert for user ${userId}: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   private async issue(user: { id: string; email: string; name: string; role: string }) {
@@ -166,6 +183,7 @@ export class AuthService {
     });
 
     const tokens = await this.issue(user);
+    if (user.loginEmailAlerts) void this.sendLoginAlert(user.id, user.email, user.name, verification.institution.name);
     return { ...tokens, institution: { id: verification.institution.id, name: verification.institution.name, slug: verification.institution.slug } };
   }
 

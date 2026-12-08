@@ -37,6 +37,23 @@ describe('Zoho Mail email service', () => {
     }));
   });
 
+  it('sends a login alert with the secure opt-out link and clear instructions', async () => {
+    const fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 200 }));
+    const service = new EmailService(new ConfigService({ ...mailSettings, frontendOrigins: ['https://cesmas.onrender.com'] }));
+
+    await service.sendLoginAlert('admin@example.edu', 'Example <Admin>', 'Example University', 'user-id.signature');
+
+    const request = fetchMock.mock.calls[0];
+    if (!request) throw new Error('Login alert request was not made');
+    const payload = JSON.parse(String(request[1]?.body)) as { subject: string; content: string; toAddress: string };
+    expect(payload.toAddress).toBe('admin@example.edu');
+    expect(payload.subject).toContain('Example University');
+    expect(payload.content).toContain('Hello Example &lt;Admin&gt;');
+    expect(payload.content).toContain('https://cesmas.onrender.com/institution/login-alerts/unsubscribe?token=user-id.signature');
+    expect(payload.content).toContain('confirm that you want to turn login alerts off');
+    expect(payload.content).toContain('Profile settings');
+  });
+
   it('refreshes an expired access token and retries the email request', async () => {
     const fetchMock = jest.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(new Response(null, { status: 401 }))

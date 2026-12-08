@@ -12,7 +12,7 @@ const hashCode = (code: string) => createHmac('sha256', secret).update(`institut
 
 describe('institution email verification', () => {
   const institution = { id: 'institution-id', name: 'Example University', slug: 'example-university' };
-  const user = { id: 'administrator-id', email: 'admin@example.edu', name: 'Example Admin', role: 'Institution Administrator' };
+  const user = { id: 'administrator-id', email: 'admin@example.edu', name: 'Example Admin', role: 'Institution Administrator', loginEmailAlerts: true };
   const verification = {
     id: 'verification-id',
     institutionId: institution.id,
@@ -37,6 +37,7 @@ describe('institution email verification', () => {
     user: { update: jest.fn() },
   };
   const jwt = { signAsync: jest.fn().mockResolvedValueOnce('access-token').mockResolvedValueOnce('refresh-token') };
+  const email = { sendLoginAlert: jest.fn().mockResolvedValue(undefined) };
   let auth: AuthService;
 
   beforeAll(async () => {
@@ -46,7 +47,7 @@ describe('institution email verification', () => {
         { provide: PrismaService, useValue: prisma },
         { provide: JwtService, useValue: jwt },
         { provide: ConfigService, useValue: { getOrThrow: () => secret } },
-        { provide: EmailService, useValue: {} },
+        { provide: EmailService, useValue: email },
       ],
     }).compile();
     auth = moduleRef.get(AuthService);
@@ -58,6 +59,7 @@ describe('institution email verification', () => {
     tx.user.update.mockResolvedValue(user);
     prisma.institutionEmailVerification.findFirst.mockResolvedValue(verification);
     jwt.signAsync.mockResolvedValueOnce('access-token').mockResolvedValueOnce('refresh-token');
+    email.sendLoginAlert.mockClear();
   });
 
   it('activates the institution and administrator after the administrator code matches', async () => {
@@ -74,6 +76,7 @@ describe('institution email verification', () => {
       data: { active: true },
     });
     expect(result).toMatchObject({ accessToken: 'access-token', institution });
+    expect(email.sendLoginAlert).toHaveBeenCalledWith(user.email, user.name, institution.name, expect.stringMatching(/^administrator-id\./));
   });
 
   it('does not activate either record when one code is incorrect', async () => {

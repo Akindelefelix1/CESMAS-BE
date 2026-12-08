@@ -55,6 +55,7 @@ model User {
 
   @@unique([institutionId, email])
   @@index([institutionId])
+  @@index([email])
   @@map("users")
 }
 
