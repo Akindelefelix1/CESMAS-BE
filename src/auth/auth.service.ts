@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, HttpException, HttpStatus, Injectable, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, HttpException, HttpStatus, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import * as argon2 from 'argon2';
@@ -6,11 +6,13 @@ import { createHash, createHmac, randomInt, timingSafeEqual } from 'node:crypto'
 import { PrismaService } from '../database/prisma.service';
 import type { OnboardInstitutionDto } from './onboard.dto';
 import type { ResendInstitutionVerificationDto, VerifyInstitutionEmailDto } from './verify-institution-email.dto';
+import type { UpdateProfileDto } from './update-profile.dto';
 import { isDisposableEmail } from './disposable-email';
 import { EmailService } from './email.service';
 
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwt: JwtService,
@@ -19,9 +21,57 @@ export class AuthService {
   ) {}
 
   async login(email: string, password: string) {
-    const user = await this.prisma.user.findFirst({ where: { email: email.trim().toLowerCase() } });
+    const user = await this.prisma.user.findFirst({ where: { email: email.trim().toLowerCase() }, include: { institution: true } });
     if (!user?.active || !(await argon2.verify(user.passwordHash, password))) throw new UnauthorizedException('Invalid email or password');
+    if (user.loginEmailAlerts) {
+      try {
+        const token = this.loginAlertUnsubscribeToken(user.id);
+        await this.email.sendLoginAlert(user.email, user.name, user.institution.name, token);
+      } catch (error) {
+        this.logger.warn(`Could not send login alert for user ${user.id}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
     return this.issue(user);
+  }
+
+  async getProfile(userId: string) {
+    const user = await this.prisma.user.findUnique({ where: { id: userId }, include: { institution: { select: { name: true } } } });
+    if (!user || !user.active) throw new UnauthorizedException();
+    return this.profileResponse(user);
+  }
+
+  async updateProfile(userId: string, input: UpdateProfileDto) {
+    const data = {
+      ...(input.name !== undefined ? { name: input.name.trim() } : {}),
+      ...(input.loginEmailAlerts !== undefined ? { loginEmailAlerts: input.loginEmailAlerts } : {}),
+    };
+    if (Object.keys(data).length === 0) throw new BadRequestException('Provide a profile field to update.');
+    const user = await this.prisma.user.update({ where: { id: userId }, data, include: { institution: { select: { name: true } } } });
+    return this.profileResponse(user);
+  }
+
+  async unsubscribeLoginAlerts(token: string) {
+    const [userId, signature] = token.split('.');
+    if (!userId || !signature || !/^[0-9a-f-]{36}$/i.test(userId)) throw new BadRequestException('This login-alert link is invalid.');
+    const expected = Buffer.from(this.loginAlertUnsubscribeSignature(userId), 'hex');
+    let supplied: Buffer;
+    try { supplied = Buffer.from(signature, 'hex'); } catch { throw new BadRequestException('This login-alert link is invalid.'); }
+    if (expected.length !== supplied.length || !timingSafeEqual(expected, supplied)) throw new BadRequestException('This login-alert link is invalid.');
+    const updated = await this.prisma.user.updateMany({ where: { id: userId }, data: { loginEmailAlerts: false } });
+    if (updated.count !== 1) throw new BadRequestException('This login-alert link is invalid or expired.');
+    return { success: true };
+  }
+
+  private profileResponse(user: { id: string; email: string; name: string; role: string; loginEmailAlerts: boolean; institution: { name: string } }) {
+    return { id: user.id, email: user.email, name: user.name, role: user.role, institutionName: user.institution.name, loginEmailAlerts: user.loginEmailAlerts };
+  }
+
+  private loginAlertUnsubscribeSignature(userId: string): string {
+    return createHmac('sha256', this.config.getOrThrow<string>('JWT_REFRESH_SECRET')).update(`login-alert-unsubscribe:${userId}`).digest('hex');
+  }
+
+  private loginAlertUnsubscribeToken(userId: string): string {
+    return `${userId}.${this.loginAlertUnsubscribeSignature(userId)}`;
   }
 
   private async issue(user: { id: string; email: string; name: string; role: string }) {

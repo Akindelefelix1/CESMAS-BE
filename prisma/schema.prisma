@@ -48,6 +48,7 @@ model User {
   role           String    @default("Institution Administrator")
   active         Boolean   @default(true)
   refreshHash    String?   @map("refresh_hash")
+  loginEmailAlerts Boolean @default(true) @map("login_email_alerts")
   invitationsSent Invitation[] @relation("Inviter")
   createdAt      DateTime  @default(now()) @map("created_at")
   updatedAt      DateTime  @updatedAt @map("updated_at")

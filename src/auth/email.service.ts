@@ -44,21 +44,37 @@ export class EmailService {
     }
   }
 
+  async sendLoginAlert(email: string, administratorName: string, institutionName: string, unsubscribeToken: string): Promise<void> {
+    const apiUrl = this.config.get<string>('ZOHO_MAIL_API_URL')?.trim();
+    const from = this.config.get<string>('ZOHO_MAIL_FROM')?.trim();
+    const fromName = this.config.get<string>('ZOHO_MAIL_FROM_NAME')?.trim();
+    if (!apiUrl || !from || !fromName) throw new ServiceUnavailableException('Login alert email is not configured.');
+
+    const origins = this.config.get<string[]>('frontendOrigins') ?? ['https://cesmas.onrender.com'];
+    const unsubscribeUrl = new URL('/institution/login-alerts/unsubscribe', origins[0] ?? 'https://cesmas.onrender.com');
+    unsubscribeUrl.searchParams.set('token', unsubscribeToken);
+    const safeName = this.escapeHtml(administratorName);
+    const safeInstitution = this.escapeHtml(institutionName);
+    const loginTime = new Intl.DateTimeFormat('en-NG', { dateStyle: 'full', timeStyle: 'short', timeZone: 'Africa/Lagos' }).format(new Date());
+    const payload = {
+      fromAddress: from,
+      toAddress: email,
+      subject: `New CESMAS sign-in · ${institutionName.replace(/[\r\n]/g, ' ')}`,
+      content: `<p>Hello ${safeName},</p><p>Your CESMAS administrator account for <strong>${safeInstitution}</strong> was just used to sign in.</p><p><strong>Time:</strong> ${loginTime} (Africa/Lagos)</p><p>If this was you, no action is needed. If you do not recognize this sign-in, change your password and contact your institution support.</p><p>To stop receiving an email after each sign-in, <a href="${unsubscribeUrl.toString()}">open this secure notification settings link</a> and confirm that you want to turn login alerts off. You can turn them back on any time in CESMAS Profile settings.</p><p>Regards,<br><strong>${this.escapeHtml(fromName)}</strong></p>`,
+      mailFormat: 'html',
+      askReceipt: 'no',
+    };
+    let response = await this.send(apiUrl, await this.getAccessToken(), payload);
+    if (response.status === 401 && this.hasRefreshConfig()) response = await this.send(apiUrl, await this.refreshAccessToken(), payload);
+    if (!response.ok) {
+      this.logger.error(`Zoho Mail API returned HTTP ${response.status} while sending a login alert`);
+      throw new ServiceUnavailableException('The login alert email could not be sent. Check the Zoho Mail API settings.');
+    }
+  }
+
   private createEmailPayload(from: string, fromName: string, email: string, institutionName: string, code: string) {
-    const safeInstitutionName = institutionName.replace(/[&<>"']/g, (character) => ({
-      '&': '&amp;',
-      '<': '&lt;',
-      '>': '&gt;',
-      '"': '&quot;',
-      "'": '&#39;',
-    })[character] ?? character);
-    const safeFromName = fromName.replace(/[&<>"']/g, (character) => ({
-      '&': '&amp;',
-      '<': '&lt;',
-      '>': '&gt;',
-      '"': '&quot;',
-      "'": '&#39;',
-    })[character] ?? character);
+    const safeInstitutionName = this.escapeHtml(institutionName);
+    const safeFromName = this.escapeHtml(fromName);
 
     return {
       fromAddress: from,
@@ -68,6 +84,16 @@ export class EmailService {
       mailFormat: 'html',
       askReceipt: 'no',
     };
+  }
+
+  private escapeHtml(value: string): string {
+    return value.replace(/[&<>"']/g, (character) => ({
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      '"': '&quot;',
+      "'": '&#39;',
+    })[character] ?? character);
   }
 
   private async send(apiUrl: string, token: string, payload: ReturnType<EmailService['createEmailPayload']>): Promise<Response> {
