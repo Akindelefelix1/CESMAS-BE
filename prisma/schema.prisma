@@ -36,6 +36,7 @@ model Institution {
   emailVerification InstitutionEmailVerification?
   academicConfig InstitutionAcademicConfig?
   rolePermissions InstitutionRolePermission[]
+  customRoles InstitutionCustomRole[]
 
   @@map("institutions")
 }
@@ -63,6 +64,19 @@ model InstitutionRolePermission {
   @@unique([institutionId, role, modulePath])
   @@index([institutionId, role])
   @@map("institution_role_permissions")
+}
+
+model InstitutionCustomRole {
+  id            String      @id @default(uuid()) @db.Uuid
+  institutionId String      @db.Uuid @map("institution_id")
+  institution   Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  name          String
+  createdAt     DateTime    @default(now()) @map("created_at")
+  updatedAt     DateTime    @updatedAt @map("updated_at")
+
+  @@unique([institutionId, name])
+  @@index([institutionId])
+  @@map("institution_custom_roles")
 }
 
 model User {

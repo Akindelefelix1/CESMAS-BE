@@ -57,7 +57,7 @@ export class AuthService {
     const actor = await this.prisma.user.findUnique({ where: { id: userId }, select: { institutionId: true, active: true, role: true } });
     if (!actor?.active) throw new UnauthorizedException();
     if (actor.role !== 'Institution Administrator') throw new ForbiddenException('Only an Institution Administrator can manage role permissions.');
-    if (!institutionRoles.includes(role as typeof institutionRoles[number])) throw new BadRequestException('Choose a valid institution role.');
+    if (!await this.isKnownRole(actor.institutionId, role)) throw new BadRequestException('Choose a valid institution role.');
     const saved = await this.prisma.institutionRolePermission.findMany({ where: { institutionId: actor.institutionId, role }, select: { modulePath: true, view: true, create: true, approve: true, export: true } });
     return { role, modules: effectivePermissions(role, saved) };
   }
@@ -68,7 +68,7 @@ export class AuthService {
     if (!actor?.active) throw new UnauthorizedException();
     if (actor.role !== 'Institution Administrator') throw new ForbiddenException('Only an Institution Administrator can manage role permissions.');
     const role = typeof input.role === 'string' ? input.role : '';
-    if (!institutionRoles.includes(role as typeof institutionRoles[number])) throw new BadRequestException('Choose a valid institution role.');
+    if (!await this.isKnownRole(actor.institutionId, role)) throw new BadRequestException('Choose a valid institution role.');
     if (!Array.isArray(input.modules) || input.modules.length !== systemModules.length) throw new BadRequestException('Provide permission settings for every system tab.');
     const modules = input.modules as unknown[];
     const allowedPaths = new Set<string>(systemModules.map((item) => item.path));
@@ -92,6 +92,63 @@ export class AuthService {
       await tx.institutionRolePermission.createMany({ data: rows });
     });
     return { role, modules: rows.map((item) => ({ path: item.modulePath, label: systemModules.find((module) => module.path === item.modulePath)?.label ?? item.modulePath, view: item.view, create: item.create, approve: item.approve, export: item.export })) };
+  }
+
+  async listInstitutionRoles(userId: string) {
+    const actor = await this.requireInstitutionAdministrator(userId);
+    const [members, customRoles] = await Promise.all([
+      this.prisma.user.findMany({ where: { institutionId: actor.institutionId }, select: { id: true, name: true, email: true, role: true, active: true }, orderBy: { name: 'asc' } }),
+      this.prisma.institutionCustomRole.findMany({ where: { institutionId: actor.institutionId }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
+    ]);
+    const allRoles = [...institutionRoles.map((name) => ({ id: null, name, builtIn: true })), ...customRoles.map((role) => ({ ...role, builtIn: false }))];
+    return { roles: allRoles.map((role) => ({ ...role, users: members.filter((member) => member.role === role.name) })) };
+  }
+
+  async createInstitutionRole(userId: string, input: { name?: unknown }) {
+    const actor = await this.requireInstitutionAdministrator(userId);
+    const name = this.validateCustomRoleName(input?.name);
+    await this.assertUniqueCustomRoleName(actor.institutionId, name);
+    try {
+      const role = await this.prisma.institutionCustomRole.create({ data: { institutionId: actor.institutionId, name }, select: { id: true, name: true } });
+      return { ...role, builtIn: false, users: [] };
+    } catch (error) {
+      if (this.isPrismaUniqueConstraint(error)) throw new ConflictException('A role with this name already exists.');
+      throw error;
+    }
+  }
+
+  async renameInstitutionRole(userId: string, roleId: string, input: { name?: unknown }) {
+    const actor = await this.requireInstitutionAdministrator(userId);
+    const name = this.validateCustomRoleName(input?.name);
+    const current = await this.prisma.institutionCustomRole.findFirst({ where: { id: roleId, institutionId: actor.institutionId } });
+    if (!current) throw new BadRequestException('Only custom roles can be renamed.');
+    await this.assertUniqueCustomRoleName(actor.institutionId, name, roleId);
+    try {
+      await this.prisma.$transaction(async (tx) => {
+        await tx.institutionCustomRole.update({ where: { id: roleId }, data: { name } });
+        await tx.user.updateMany({ where: { institutionId: actor.institutionId, role: current.name }, data: { role: name } });
+        await tx.invitation.updateMany({ where: { institutionId: actor.institutionId, role: current.name, acceptedAt: null }, data: { role: name } });
+        await tx.institutionRolePermission.updateMany({ where: { institutionId: actor.institutionId, role: current.name }, data: { role: name } });
+      });
+      return { id: roleId, name, builtIn: false };
+    } catch (error) {
+      if (this.isPrismaUniqueConstraint(error)) throw new ConflictException('A role with this name already exists.');
+      throw error;
+    }
+  }
+
+  async deleteInstitutionRole(userId: string, roleId: string) {
+    const actor = await this.requireInstitutionAdministrator(userId);
+    const role = await this.prisma.institutionCustomRole.findFirst({ where: { id: roleId, institutionId: actor.institutionId } });
+    if (!role) throw new BadRequestException('Only custom roles can be deleted.');
+    const members = await this.prisma.user.count({ where: { institutionId: actor.institutionId, role: role.name } });
+    if (members) throw new ConflictException('Reassign all members before deleting this role.');
+    await this.prisma.$transaction(async (tx) => {
+      await tx.invitation.deleteMany({ where: { institutionId: actor.institutionId, role: role.name, acceptedAt: null } });
+      await tx.institutionRolePermission.deleteMany({ where: { institutionId: actor.institutionId, role: role.name } });
+      await tx.institutionCustomRole.delete({ where: { id: roleId } });
+    });
+    return { success: true };
   }
 
   private async assertModulePermission(userId: string, modulePath: string, action: keyof PermissionFlags) {
@@ -126,9 +183,8 @@ export class AuthService {
     await this.assertModulePermission(userId, '/administration', 'create');
     const email = typeof input.email === 'string' ? input.email.trim().toLowerCase() : '';
     const role = typeof input.role === 'string' ? input.role.trim() : '';
-    const allowedRoles = ['Institution Administrator', 'Registrar', 'Vice Chancellor', 'Dean', 'HOD', 'Class Tutor', 'Lecturer', 'Course Adviser', 'Finance Officer', 'Bursar', 'HR Officer', 'Librarian', 'Research Officer', 'QA Officer', 'ICT Administrator'];
     if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BadRequestException('Enter a valid email address.');
-    if (!allowedRoles.includes(role)) throw new BadRequestException('Choose a valid institution role.');
+    if (!await this.isAssignableRole(actor.institutionId, role)) throw new BadRequestException('Choose a valid institution role.');
     if (role === 'Institution Administrator' && actor.role !== 'Institution Administrator') throw new ForbiddenException('Only an Institution Administrator can invite another administrator.');
     const member = await this.prisma.user.findUnique({ where: { institutionId_email: { institutionId: actor.institutionId, email } } });
     if (member) throw new ConflictException(member.active ? 'This person is already an institution member.' : 'This email already has an inactive account. Enable it in Administration.');
@@ -147,9 +203,8 @@ export class AuthService {
     if (!actor?.active) throw new UnauthorizedException();
     if (actor.role !== 'Institution Administrator') await this.assertModulePermission(actorId, '/administration', 'create');
     const data: { role?: string; active?: boolean } = {};
-    const allowedRoles = ['Institution Administrator', 'Registrar', 'Vice Chancellor', 'Dean', 'HOD', 'Class Tutor', 'Lecturer', 'Course Adviser', 'Finance Officer', 'Bursar', 'HR Officer', 'Librarian', 'Research Officer', 'QA Officer', 'ICT Administrator'];
     if (input.role !== undefined) {
-      if (typeof input.role !== 'string' || !allowedRoles.includes(input.role)) throw new BadRequestException('Choose a valid institution role.');
+      if (typeof input.role !== 'string' || !await this.isAssignableRole(actor.institutionId, input.role)) throw new BadRequestException('Choose a valid institution role.');
       data.role = input.role;
     }
     if (input.active !== undefined) {
@@ -363,6 +418,41 @@ export class AuthService {
     const updated = await this.prisma.user.updateMany({ where: { id: userId }, data: { loginEmailAlerts: false } });
     if (updated.count !== 1) throw new BadRequestException('This login-alert link is invalid or expired.');
     return { success: true };
+  }
+
+  private async requireInstitutionAdministrator(userId: string) {
+    const actor = await this.prisma.user.findUnique({ where: { id: userId }, select: { id: true, institutionId: true, active: true, role: true } });
+    if (!actor?.active) throw new UnauthorizedException();
+    if (actor.role !== 'Institution Administrator') throw new ForbiddenException('Only an Institution Administrator can manage institution roles.');
+    return actor;
+  }
+
+  private validateCustomRoleName(value: unknown): string {
+    if (typeof value !== 'string') throw new BadRequestException('Enter a role name.');
+    const name = value.trim().replace(/\s+/g, ' ');
+    if (name.length < 2 || name.length > 60 || !/^[\p{L}\p{N}][\p{L}\p{N} .&'()_-]*$/u.test(name)) throw new BadRequestException('Use 2–60 letters, numbers, spaces or basic punctuation for the role name.');
+    return name;
+  }
+
+  private async isKnownRole(institutionId: string, role: string): Promise<boolean> {
+    if (institutionRoles.includes(role as typeof institutionRoles[number])) return true;
+    return Boolean(await this.prisma.institutionCustomRole.findUnique({ where: { institutionId_name: { institutionId, name: role } }, select: { id: true } }));
+  }
+
+  private async assertUniqueCustomRoleName(institutionId: string, name: string, excludeId?: string) {
+    if (institutionRoles.some((role) => role.toLocaleLowerCase() === name.toLocaleLowerCase())) throw new ConflictException('That name is reserved for a system role.');
+    const roles = await this.prisma.institutionCustomRole.findMany({ where: { institutionId }, select: { id: true, name: true } });
+    if (roles.some((role) => role.id !== excludeId && role.name.toLocaleLowerCase() === name.toLocaleLowerCase())) throw new ConflictException('A role with this name already exists.');
+  }
+
+  private async isAssignableRole(institutionId: string, role: string): Promise<boolean> {
+    const assignableBuiltIns = institutionRoles.filter((name) => !['Applicant', 'Student', 'Parent / Sponsor', 'Alumnus'].includes(name));
+    if (assignableBuiltIns.includes(role as typeof assignableBuiltIns[number])) return true;
+    return Boolean(await this.prisma.institutionCustomRole.findUnique({ where: { institutionId_name: { institutionId, name: role } }, select: { id: true } }));
+  }
+
+  private isPrismaUniqueConstraint(error: unknown): boolean {
+    return typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002';
   }
 
   private profileResponse(user: { id: string; email: string; name: string; role: string; loginEmailAlerts: boolean; institution: { name: string } }) {

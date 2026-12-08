@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Patch, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Patch, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { AuthService } from './auth.service';
 import { LoginDto } from './login.dto';
@@ -25,6 +25,10 @@ export class AuthController {
   @UseGuards(JwtAuthGuard) @Get('access-policy') accessPolicy(@Req() request: AuthenticatedRequest) { return this.auth.getAccessPolicy(request.authUser.sub); }
   @UseGuards(JwtAuthGuard) @Get('role-permissions') rolePermissions(@Req() request: AuthenticatedRequest, @Query('role') role: string) { return this.auth.getRolePermissions(request.authUser.sub, role); }
   @UseGuards(JwtAuthGuard) @Patch('role-permissions') updateRolePermissions(@Req() request: AuthenticatedRequest, @Body() body: { role?: unknown; modules?: unknown }) { return this.auth.updateRolePermissions(request.authUser.sub, body); }
+  @UseGuards(JwtAuthGuard) @Get('institution-roles') institutionRoles(@Req() request: AuthenticatedRequest) { return this.auth.listInstitutionRoles(request.authUser.sub); }
+  @UseGuards(JwtAuthGuard) @Post('institution-roles') createInstitutionRole(@Req() request: AuthenticatedRequest, @Body() body: { name?: unknown }) { return this.auth.createInstitutionRole(request.authUser.sub, body); }
+  @UseGuards(JwtAuthGuard) @Patch('institution-roles/:roleId') renameInstitutionRole(@Req() request: AuthenticatedRequest, @Param('roleId') roleId: string, @Body() body: { name?: unknown }) { return this.auth.renameInstitutionRole(request.authUser.sub, roleId, body); }
+  @UseGuards(JwtAuthGuard) @Delete('institution-roles/:roleId') deleteInstitutionRole(@Req() request: AuthenticatedRequest, @Param('roleId') roleId: string) { return this.auth.deleteInstitutionRole(request.authUser.sub, roleId); }
   @UseGuards(JwtAuthGuard) @Get('institution-members') institutionMembers(@Req() request: AuthenticatedRequest) { return this.auth.listInstitutionMembers(request.authUser.sub); }
   @UseGuards(JwtAuthGuard) @Post('invitations') inviteInstitutionMember(@Req() request: AuthenticatedRequest, @Body() body: { email?: unknown; role?: unknown }) { return this.auth.inviteInstitutionMember(request.authUser.sub, body); }
   @UseGuards(JwtAuthGuard) @Patch('institution-members/:memberId') updateInstitutionMember(@Req() request: AuthenticatedRequest, @Param('memberId') memberId: string, @Body() body: { role?: unknown; active?: unknown }) { return this.auth.updateInstitutionMember(request.authUser.sub, memberId, body); }

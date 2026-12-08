@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { AuthService } from '../src/auth/auth.service';
@@ -9,15 +9,16 @@ import { JwtAuthGuard } from '../src/auth/jwt-auth.guard';
 
 describe('institution role permissions', () => {
   const prisma = {
-    user: { findUnique: jest.fn(), findFirst: jest.fn(), update: jest.fn() },
-    institutionRolePermission: { findMany: jest.fn(), findUnique: jest.fn(), deleteMany: jest.fn(), createMany: jest.fn() },
+    user: { findUnique: jest.fn(), findFirst: jest.fn(), findMany: jest.fn(), count: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
+    institutionRolePermission: { findMany: jest.fn(), findUnique: jest.fn(), deleteMany: jest.fn(), createMany: jest.fn(), updateMany: jest.fn() },
     institutionAcademicConfig: { findUnique: jest.fn(), upsert: jest.fn() },
-    invitation: { findFirst: jest.fn(), create: jest.fn(), delete: jest.fn() },
+    institutionCustomRole: { findUnique: jest.fn(), findMany: jest.fn(), findFirst: jest.fn(), create: jest.fn(), update: jest.fn(), delete: jest.fn() },
+    invitation: { findFirst: jest.fn(), findMany: jest.fn(), count: jest.fn(), create: jest.fn(), delete: jest.fn(), deleteMany: jest.fn(), updateMany: jest.fn() },
     $transaction: jest.fn(),
   };
   const email = { sendInstitutionInvitation: jest.fn().mockResolvedValue(undefined) };
   const auth = new AuthService(prisma as unknown as PrismaService, {} as JwtService, {} as ConfigService, email as unknown as EmailService);
-  beforeEach(() => { jest.clearAllMocks(); prisma.institutionRolePermission.findMany.mockResolvedValue([]); prisma.institutionRolePermission.findUnique.mockResolvedValue(null); prisma.$transaction.mockImplementation((callback) => callback(prisma)); });
+  beforeEach(() => { jest.clearAllMocks(); prisma.institutionRolePermission.findMany.mockResolvedValue([]); prisma.institutionRolePermission.findUnique.mockResolvedValue(null); prisma.institutionCustomRole.findMany.mockResolvedValue([]); prisma.$transaction.mockImplementation((callback) => callback(prisma)); });
 
   it('returns persisted permissions for the active account role', async () => {
     prisma.user.findUnique.mockResolvedValue({ institutionId: 'institution-1', active: true, role: 'Class Tutor' });
@@ -42,6 +43,42 @@ describe('institution role permissions', () => {
     prisma.user.findUnique.mockResolvedValue({ institutionId: 'institution-1', active: true, role: 'Institution Administrator' });
     const modules = systemModules.map((module) => ({ ...module, view: true, create: false, approve: false, export: false }));
     await expect(auth.updateRolePermissions('admin-1', { role: 'Institution Administrator', modules })).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('lists built-in and custom roles with their members grouped under the role', async () => {
+    prisma.user.findUnique.mockResolvedValue({ institutionId: 'institution-1', active: true, role: 'Institution Administrator' });
+    prisma.user.findMany.mockResolvedValue([{ id: 'member-1', name: 'Tunde', email: 'tunde@example.edu', role: 'Student Affairs Officer', active: true }]);
+    prisma.institutionCustomRole.findMany.mockResolvedValue([{ id: 'custom-1', name: 'Student Affairs Officer' }]);
+    const result = await auth.listInstitutionRoles('admin-1');
+    expect(result.roles.find((item) => item.name === 'Student Affairs Officer')).toMatchObject({ builtIn: false, users: [{ id: 'member-1' }] });
+    expect(result.roles.find((item) => item.name === 'Class Tutor')).toMatchObject({ builtIn: true, users: [] });
+  });
+
+  it('creates custom roles for the active institution and reserves built-in role names', async () => {
+    prisma.user.findUnique.mockResolvedValue({ id: 'admin-1', institutionId: 'institution-1', active: true, role: 'Institution Administrator' });
+    prisma.institutionCustomRole.findMany.mockResolvedValue([]);
+    prisma.institutionCustomRole.create.mockResolvedValue({ id: 'custom-1', name: 'Student Affairs Officer' });
+    await expect(auth.createInstitutionRole('admin-1', { name: 'Student Affairs Officer' })).resolves.toMatchObject({ builtIn: false, users: [] });
+    await expect(auth.createInstitutionRole('admin-1', { name: 'class tutor' })).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('blocks deleting roles that still have members and cleans up pending invitations when deleting an empty role', async () => {
+    prisma.user.findUnique.mockResolvedValue({ id: 'admin-1', institutionId: 'institution-1', active: true, role: 'Institution Administrator' });
+    prisma.institutionCustomRole.findFirst.mockResolvedValue({ id: 'custom-1', institutionId: 'institution-1', name: 'Coordinator' });
+    prisma.user.count.mockResolvedValueOnce(1).mockResolvedValueOnce(0);
+    await expect(auth.deleteInstitutionRole('admin-1', 'custom-1')).rejects.toThrow('Reassign all members');
+    await expect(auth.deleteInstitutionRole('admin-1', 'custom-1')).resolves.toEqual({ success: true });
+    expect(prisma.invitation.deleteMany).toHaveBeenCalledWith({ where: { institutionId: 'institution-1', role: 'Coordinator', acceptedAt: null } });
+  });
+
+  it('renames a custom role and updates assigned members, invitations and permission rows atomically', async () => {
+    prisma.user.findUnique.mockResolvedValue({ institutionId: 'institution-1', active: true, role: 'Institution Administrator' });
+    prisma.institutionCustomRole.findFirst.mockResolvedValue({ id: 'custom-1', institutionId: 'institution-1', name: 'Coordinator' });
+    await auth.renameInstitutionRole('admin-1', 'custom-1', { name: 'Student Affairs Officer' });
+    expect(prisma.institutionCustomRole.update).toHaveBeenCalledWith({ where: { id: 'custom-1' }, data: { name: 'Student Affairs Officer' } });
+    expect(prisma.user.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { institutionId: 'institution-1', role: 'Coordinator' }, data: { role: 'Student Affairs Officer' } }));
+    expect(prisma.invitation.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { role: 'Student Affairs Officer' } }));
+    expect(prisma.institutionRolePermission.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { role: 'Student Affairs Officer' } }));
   });
 
   it('allows an active institution administrator to update member roles even if an old tab permission override removed create access', async () => {
