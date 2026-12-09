@@ -47,6 +47,7 @@ model Institution {
   resultApprovalPolicy   ResultApprovalPolicy?
   courseGradeRecords     CourseGradeRecord[]
   announcements          Announcement[]
+  calendarEvents         CalendarEvent[]
 
   @@map("institutions")
 }
@@ -357,10 +358,49 @@ model Announcement {
   createdAt     DateTime                @default(now()) @map("created_at")
   updatedAt     DateTime                @updatedAt @map("updated_at")
   recipients    AnnouncementRecipient[]
+  calendarEventId String?                 @unique @map("calendar_event_id") @db.Uuid
+  calendarEvent CalendarEvent?            @relation(fields: [calendarEventId], references: [id], onDelete: Cascade)
 
   @@index([institutionId, createdAt])
   @@index([institutionId, createdById])
   @@map("announcements")
+}
+
+model CalendarEvent {
+  id                  String        @id @default(uuid()) @db.Uuid
+  institutionId       String        @map("institution_id") @db.Uuid
+  institution         Institution   @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  title               String
+  category            String
+  scopeType           String        @map("scope_type")
+  scopeName           String        @map("scope_name")
+  academicSession     String        @map("academic_session")
+  cohort              String        @default("")
+  startDate           DateTime      @map("start_date") @db.Date
+  endDate             DateTime      @map("end_date") @db.Date
+  startTime           String        @default("") @map("start_time")
+  endTime             String        @default("") @map("end_time")
+  allDay              Boolean       @default(false) @map("all_day")
+  location            String        @default("")
+  description         String        @default("") @db.Text
+  status              String        @default("Draft")
+  eventType           String        @default("Event") @map("event_type")
+  courseCode          String?       @map("course_code")
+  createdById         String        @map("created_by_id") @db.Uuid
+  createdBy           String        @map("created_by")
+  approvalStatus      String        @default("Not required") @map("approval_status")
+  reviewedById        String?       @map("reviewed_by_id") @db.Uuid
+  reviewedBy          String?       @map("reviewed_by")
+  reviewNote          String?       @map("review_note") @db.Text
+  notifyOnPublish     Boolean       @default(true) @map("notify_on_publish")
+  notificationSentAt  DateTime?     @map("notification_sent_at")
+  createdAt           DateTime      @default(now()) @map("created_at")
+  updatedAt           DateTime      @updatedAt @map("updated_at")
+  announcement        Announcement?
+
+  @@index([institutionId, startDate, endDate, status])
+  @@index([institutionId, eventType, status, createdById])
+  @@map("calendar_events")
 }
 
 model AnnouncementRecipient {
