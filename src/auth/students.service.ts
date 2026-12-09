@@ -29,7 +29,7 @@ export class StudentsService {
   }
 
   private normalize(student: any) {
-    return { id: student.studentNumber, name: student.name, email: student.email, phone: student.phone, programme: student.programme, level: student.level, status: ({ ACTIVE: 'Active', PENDING: 'Pending', ON_LEAVE: 'On leave' } as Record<string, string>)[student.status] ?? student.status, balance: Number(student.outstandingBalance), dateOfBirth: student.dateOfBirth?.toISOString().slice(0, 10) ?? null, gender: student.gender, faculty: student.faculty, entrySession: student.entrySession, gpa: student.gpa === null ? null : Number(student.gpa), completedCredits: student.completedCredits, adviser: student.adviser, adviserEmail: student.adviserEmail, emergencyContactName: student.emergencyContactName, emergencyContactRelationship: student.emergencyContactRelationship, emergencyContactPhone: student.emergencyContactPhone, residence: student.residence, createdAt: student.createdAt.toISOString(), updatedAt: student.updatedAt.toISOString() };
+    return { id: student.studentNumber, name: student.name, email: student.email, phone: student.phone, programme: student.programme, level: student.level, status: ({ ACTIVE: 'Active', PENDING: 'Pending', ON_LEAVE: 'On leave' } as Record<string, string>)[student.status] ?? student.status, balance: student.outstandingBalance === null ? null : Number(student.outstandingBalance), dateOfBirth: student.dateOfBirth?.toISOString().slice(0, 10) ?? null, gender: student.gender, faculty: student.faculty, entrySession: student.entrySession, gpa: student.gpa === null ? null : Number(student.gpa), completedCredits: student.completedCredits, adviser: student.adviser, adviserEmail: student.adviserEmail, emergencyContactName: student.emergencyContactName, emergencyContactRelationship: student.emergencyContactRelationship, emergencyContactPhone: student.emergencyContactPhone, residence: student.residence, createdAt: student.createdAt.toISOString(), updatedAt: student.updatedAt.toISOString() };
   }
 
   private async tutorProgrammes(institutionId: string, userId: string) {
@@ -123,7 +123,8 @@ export class StudentsService {
   async create(userId: string, input: Record<string, unknown>) {
     const actor = await this.actor(userId, 'create');
     const data = await this.profileData(input, true); await this.validateProgramme(actor.institutionId, String(data.programme));
-    const studentNumber = `CES/${new Date().getFullYear()}/${randomBytes(4).toString('hex').toUpperCase()}`;
+    const academicYear = new Intl.DateTimeFormat('en', { timeZone: 'Africa/Lagos', year: 'numeric' }).format(new Date());
+    const studentNumber = `CES/${academicYear}/${randomBytes(10).toString('hex').toUpperCase()}`;
     try { return this.normalize(await this.prisma.student.create({ data: { ...data, institutionId: actor.institutionId, studentNumber } as Prisma.StudentUncheckedCreateInput })); }
     catch (error) { return this.rethrowConflict(error); }
   }

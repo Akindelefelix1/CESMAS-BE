@@ -1,5 +1,6 @@
-import { Body, Controller, Get, Param, Patch, Post, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Headers, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
+import type { Response } from 'express';
 import type { AuthenticatedRequest } from './authenticated-request';
 import { JwtAuthGuard } from './jwt-auth.guard';
 import { AdmissionsService } from './admissions.service';
@@ -17,4 +18,9 @@ export class AdmissionsController {
 
   @Get('public/cycles/:slug') publicCycle(@Param('slug') slug: string) { return this.admissions.publicCycle(slug); }
   @Post('public/cycles/:slug/applications') submitApplication(@Param('slug') slug: string, @Body() body: Record<string, unknown>) { return this.admissions.submitPublicApplication(slug, body); }
+  @Post('public/applications/lookup') publicApplicationLookup(@Body() body: Record<string, unknown>) { return this.admissions.publicApplicationLookup(body); }
+  @Post('public/applications/:applicationNumber/payment') startPublicApplicationPayment(@Param('applicationNumber') applicationNumber: string, @Body() body: Record<string, unknown>) { return this.admissions.startPublicApplicationPayment(applicationNumber, body); }
+  @Get('public/applications/:applicationNumber/payment-status') publicApplicationPaymentStatus(@Param('applicationNumber') applicationNumber: string) { return this.admissions.publicApplicationPaymentStatus(applicationNumber); }
+  @Get('public/payments/callback') async paymentCallback(@Query() query: Record<string, string>, @Res() response: Response) { response.redirect(303, await this.admissions.handlePublicPaymentCallback(query)); }
+  @Post('public/payments/webhook') flutterwaveWebhook(@Headers('verif-hash') signature: string | undefined, @Body() body: Record<string, unknown>) { return this.admissions.handleFlutterwaveWebhook(signature, body); }
 }

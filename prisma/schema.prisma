@@ -39,6 +39,7 @@ model Institution {
   customRoles InstitutionCustomRole[]
   admissionCycles AdmissionCycle[]
   admissionApplications AdmissionApplication[]
+  admissionPayments AdmissionPayment[]
   students Student[]
 
   @@map("institutions")
@@ -94,11 +95,32 @@ model AdmissionApplication {
   currency        String   @default("NGN")
   submittedAt     DateTime @default(now()) @map("submitted_at")
   updatedAt       DateTime @updatedAt @map("updated_at")
+  payments        AdmissionPayment[]
 
   @@unique([institutionId, cycleId, email])
   @@index([institutionId, submittedAt])
   @@index([institutionId, status])
   @@map("admission_applications")
+}
+
+model AdmissionPayment {
+  id                    String   @id @default(uuid()) @db.Uuid
+  institutionId         String   @db.Uuid @map("institution_id")
+  institution           Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  applicationId         String   @db.Uuid @map("application_id")
+  application           AdmissionApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  transactionReference  String   @unique @map("transaction_reference")
+  providerTransactionId String?  @unique @map("provider_transaction_id")
+  checkoutUrl           String   @map("checkout_url")
+  amount                Int
+  currency              String
+  status                String   @default("PENDING")
+  createdAt             DateTime @default(now()) @map("created_at")
+  updatedAt             DateTime @updatedAt @map("updated_at")
+
+  @@unique([applicationId])
+  @@index([institutionId, applicationId, status])
+  @@map("admission_payments")
 }
 
 model Student {
@@ -112,7 +134,7 @@ model Student {
   programme                  String
   level                      String
   status                     String   @default("ACTIVE")
-  outstandingBalance         Decimal  @default(0) @db.Decimal(14, 2) @map("outstanding_balance")
+  outstandingBalance         Decimal? @db.Decimal(14, 2) @map("outstanding_balance")
   dateOfBirth                DateTime? @db.Date @map("date_of_birth")
   gender                     String?
   faculty                    String?

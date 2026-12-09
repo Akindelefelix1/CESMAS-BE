@@ -21,6 +21,9 @@ class EnvironmentVariables {
   @IsOptional() @IsString() ZOHO_MAIL_CLIENT_SECRET?: string;
   @IsOptional() @IsString() ZOHO_MAIL_REFRESH_TOKEN?: string;
   @IsOptional() @IsUrl() ZOHO_MAIL_TOKEN_URL?: string;
+  @IsOptional() @IsString() FLW_SECRET_KEY?: string;
+  @IsOptional() @IsString() FLW_SECRET_HASH?: string;
+  @IsOptional() @IsUrl({ require_tld: false }) FLW_CALLBACK_URL?: string;
 }
 
 export function validateEnvironment(values: Record<string, unknown>): Record<string, unknown> {
@@ -54,6 +57,17 @@ export function validateEnvironment(values: Record<string, unknown>): Record<str
   const configuredZohoOAuthValues = zohoOAuthValues.filter((value) => value !== undefined && String(value).trim() !== '').length;
   if (configuredZohoOAuthValues > 0 && configuredZohoOAuthValues !== zohoOAuthValues.length) {
     throw new Error('ZOHO_MAIL_CLIENT_ID, ZOHO_MAIL_CLIENT_SECRET, ZOHO_MAIL_REFRESH_TOKEN, and ZOHO_MAIL_TOKEN_URL must be configured together');
+  }
+  const flutterwaveValues = [values.FLW_SECRET_KEY, values.FLW_SECRET_HASH, values.FLW_CALLBACK_URL];
+  const configuredFlutterwaveValues = flutterwaveValues.filter((value) => value !== undefined && String(value).trim() !== '').length;
+  if (configuredFlutterwaveValues > 0 && configuredFlutterwaveValues !== flutterwaveValues.length) {
+    throw new Error('FLW_SECRET_KEY, FLW_SECRET_HASH, and FLW_CALLBACK_URL must be configured together');
+  }
+  if (configuredFlutterwaveValues === flutterwaveValues.length) {
+    if (String(env.FLW_SECRET_HASH).trim().length < 32) throw new Error('FLW_SECRET_HASH must be at least 32 characters');
+    const callback = new URL(String(env.FLW_CALLBACK_URL));
+    if (!callback.pathname.endsWith('/api/v1/admissions/public/payments/callback')) throw new Error('FLW_CALLBACK_URL must target /api/v1/admissions/public/payments/callback');
+    if (env.NODE_ENV === 'production' && callback.protocol !== 'https:') throw new Error('FLW_CALLBACK_URL must use HTTPS in production');
   }
   return {
     ...values,

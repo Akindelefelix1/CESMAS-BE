@@ -1,5 +1,6 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
-import { randomBytes } from 'node:crypto';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../database/prisma.service';
 import { defaultPermissions } from './role-permissions';
 
@@ -8,7 +9,16 @@ const studyModes = ['On-site', 'Virtual'];
 
 @Injectable()
 export class AdmissionsService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly logger = new Logger(AdmissionsService.name);
+  constructor(private readonly prisma: PrismaService, private readonly config: ConfigService) {}
+
+  private flutterwaveConfig() {
+    const secretKey = this.config.get<string>('FLW_SECRET_KEY')?.trim();
+    const secretHash = this.config.get<string>('FLW_SECRET_HASH')?.trim();
+    const callbackUrl = this.config.get<string>('FLW_CALLBACK_URL')?.trim();
+    if (!secretKey || !secretHash || !callbackUrl) throw new ServiceUnavailableException('Flutterwave payments are not configured. Set FLW_SECRET_KEY, FLW_SECRET_HASH, and FLW_CALLBACK_URL before enabling paid applications.');
+    return { secretKey, secretHash, callbackUrl };
+  }
 
   private async actor(userId: string, moduleAction: 'view' | 'create' | 'approve') {
     const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { id: true, institutionId: true, active: true, role: true } });
@@ -71,9 +81,10 @@ export class AdmissionsService {
     if (!modes.length || modes.some((mode) => !studyModes.includes(mode as string))) throw new BadRequestException('Choose at least one supported study mode.');
     if (feeType !== 'Free' && feeType !== 'Paid') throw new BadRequestException('Choose a valid application fee type.');
     if (feeType === 'Paid' && (!Number.isSafeInteger(feeAmount) || (feeAmount as number) <= 0)) throw new BadRequestException('Paid applications need a positive whole-number fee.');
+    if (feeType === 'Paid') this.flutterwaveConfig();
     if (feeType === 'Free' && feeAmount !== 0) throw new BadRequestException('Free applications must have a zero fee.');
     const base = `${academicSession.replace('/', '-')}-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48)}`;
-    const slug = `${base}-${randomBytes(5).toString('hex')}`;
+    const slug = `${base}-${randomBytes(16).toString('hex')}`;
     const cycle = await this.prisma.admissionCycle.create({ data: { institutionId: actor.institutionId, slug, title, academicSession, closingDate: new Date(`${closingDate}T00:00:00.000Z`), status: 'OPEN', programmes, studyModes: modes, feeType, feeAmount: feeType === 'Paid' ? feeAmount as number : 0, currency: institution.currency } });
     return this.normalizeCycle(cycle);
   }
@@ -128,7 +139,7 @@ export class AdmissionsService {
     if (!(cycle.studyModes as string[]).includes(studyMode as string)) throw new BadRequestException('Choose an available study mode.');
     if (previousSchool.length < 2 || previousSchool.length > 180 || qualification.length < 2 || qualification.length > 180) throw new BadRequestException('Provide your previous school and entry qualification.');
     const year = cycle.academicSession.slice(-2);
-    const applicationNumber = `APP/${year}/${randomBytes(4).toString('hex').toUpperCase()}`;
+    const applicationNumber = `APP/${year}/${randomBytes(12).toString('hex').toUpperCase()}`;
     const feePending = cycle.feeType === 'Paid';
     try {
       const application = await this.prisma.admissionApplication.create({ data: { institutionId: cycle.institutionId, cycleId: cycle.id, applicationNumber, name, email, phone, programme, studyMode: studyMode as string, previousSchool, qualification, status: feePending ? 'PAYMENT_REQUIRED' : 'UNDER_REVIEW', feeStatus: feePending ? 'PENDING' : 'NOT_REQUIRED', feeAmount: cycle.feeAmount, currency: cycle.currency }, include: { cycle: true } });
@@ -144,5 +155,129 @@ export class AdmissionsService {
     const application = await this.prisma.admissionApplication.findFirst({ where: { institutionId: actor.institutionId, applicationNumber }, include: { cycle: true } });
     if (!application) throw new NotFoundException('Admission application not found.');
     return this.normalizeApplication(application);
+  }
+
+  async publicApplicationLookup(input: Record<string, unknown>) {
+    const applicationNumber = typeof input?.applicationNumber === 'string' ? input.applicationNumber.trim() : '';
+    const email = typeof input?.email === 'string' ? input.email.trim().toLowerCase() : '';
+    if (applicationNumber.length < 12 || applicationNumber.length > 80 || !/^[A-Z0-9/\-]+$/i.test(applicationNumber)) throw new BadRequestException('Enter a valid application reference.');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BadRequestException('Enter the email address used for the application.');
+    const application = await this.prisma.admissionApplication.findFirst({ where: { applicationNumber, email }, include: { cycle: true } });
+    if (!application) throw new NotFoundException('No application matches that reference and email address.');
+    return this.normalizeApplication(application);
+  }
+
+  async startPublicApplicationPayment(applicationNumber: string, input: Record<string, unknown>) {
+    const email = typeof input?.email === 'string' ? input.email.trim().toLowerCase() : '';
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BadRequestException('Enter the email address used for this application.');
+    const application = await this.prisma.admissionApplication.findFirst({ where: { applicationNumber, email }, include: { cycle: true } });
+    if (!application) throw new NotFoundException('Application not found. Check the application reference and email address.');
+    if (application.feeStatus !== 'PENDING' || application.feeAmount <= 0) throw new ConflictException('This application does not have an outstanding application fee.');
+    const existingPayment = await this.prisma.admissionPayment.findUnique({ where: { applicationId: application.id } });
+    if (existingPayment?.status === 'PAID') throw new ConflictException('This application fee has already been paid.');
+    if (existingPayment?.status === 'PENDING') return { checkoutUrl: existingPayment.checkoutUrl };
+    const { secretKey, callbackUrl } = this.flutterwaveConfig();
+    const transactionReference = `APPFEE-${randomBytes(16).toString('hex').toUpperCase()}`;
+    let response: Response;
+    try {
+      response = await fetch('https://api.flutterwave.com/v3/payments', {
+        method: 'POST', headers: { Authorization: `Bearer ${secretKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tx_ref: transactionReference, amount: application.feeAmount, currency: application.currency, redirect_url: callbackUrl, customer: { email: application.email, name: application.name, phone_number: application.phone }, customizations: { title: application.cycle.title, description: `Application fee for ${application.applicationNumber}` }, meta: { applicationNumber: application.applicationNumber } }),
+        signal: AbortSignal.timeout(15000),
+      });
+    } catch (error) {
+      this.logger.error(`Flutterwave checkout request failed: ${error instanceof Error ? error.message : String(error)}`);
+      throw new ServiceUnavailableException('Flutterwave checkout is temporarily unavailable. Please try again later.');
+    }
+    const result = await response.json().catch(() => null) as { status?: string; data?: { link?: string } } | null;
+    if (!response.ok || result?.status !== 'success' || typeof result.data?.link !== 'string' || !result.data.link.startsWith('https://checkout.flutterwave.com/')) {
+      this.logger.error(`Flutterwave checkout returned HTTP ${response.status} or an invalid checkout link.`);
+      throw new ServiceUnavailableException('Flutterwave could not create a secure checkout session. Please try again later.');
+    }
+    try {
+      await this.prisma.admissionPayment.create({ data: { institutionId: application.institutionId, applicationId: application.id, transactionReference, checkoutUrl: result.data.link, amount: application.feeAmount, currency: application.currency, status: 'PENDING' } });
+    } catch (error) {
+      if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002') {
+        const racedPayment = await this.prisma.admissionPayment.findUnique({ where: { applicationId: application.id } });
+        if (racedPayment?.status === 'PENDING') return { checkoutUrl: racedPayment.checkoutUrl };
+      }
+      throw error;
+    }
+    return { checkoutUrl: result.data.link };
+  }
+
+  private async verifyAndApplyPayment(transactionReference: string, transactionId: string) {
+    const payment = await this.prisma.admissionPayment.findUnique({ where: { transactionReference }, include: { application: true } });
+    if (!payment) throw new NotFoundException('Payment reference not found.');
+    if (payment.status === 'PAID') {
+      if (payment.providerTransactionId !== transactionId) throw new ConflictException('This application fee was confirmed with a different transaction.');
+      return this.publicApplicationPaymentStatus(payment.application.applicationNumber);
+    }
+    const { secretKey } = this.flutterwaveConfig();
+    let response: Response;
+    try {
+      response = await fetch(`https://api.flutterwave.com/v3/transactions/${encodeURIComponent(transactionId)}/verify`, { headers: { Authorization: `Bearer ${secretKey}`, Accept: 'application/json' }, signal: AbortSignal.timeout(15000) });
+    } catch (error) {
+      this.logger.error(`Flutterwave verification request failed: ${error instanceof Error ? error.message : String(error)}`);
+      throw new ServiceUnavailableException('Could not verify the payment with Flutterwave.');
+    }
+    const result = await response.json().catch(() => null) as { status?: string; data?: { id?: number; tx_ref?: string; status?: string; amount?: number; currency?: string } } | null;
+    const transaction = result?.data;
+    if (!response.ok || result?.status !== 'success' || String(transaction?.id) !== transactionId || transaction?.status !== 'successful' || transaction.tx_ref !== payment.transactionReference || transaction.currency?.toUpperCase() !== payment.currency.toUpperCase() || transaction.amount !== payment.amount) {
+      throw new ConflictException('Flutterwave has not confirmed a matching payment for this application.');
+    }
+    await this.prisma.$transaction(async (tx) => {
+      const currentPayment = await tx.admissionPayment.findUnique({ where: { id: payment.id } });
+      if (currentPayment?.status === 'PAID') return;
+      await tx.admissionPayment.update({ where: { id: payment.id }, data: { status: 'PAID', providerTransactionId: transactionId } });
+      await tx.admissionApplication.update({ where: { id: payment.applicationId }, data: { feeStatus: 'PAID', status: payment.application.status === 'PAYMENT_REQUIRED' ? 'UNDER_REVIEW' : payment.application.status } });
+    });
+    return this.publicApplicationPaymentStatus(payment.application.applicationNumber);
+  }
+
+  async handlePublicPaymentCallback(query: Record<string, string>) {
+    const reference = query.tx_ref ?? '';
+    const status = query.status ?? '';
+    let result = 'pending';
+    if (status === 'successful' && reference && /^\d+$/.test(query.transaction_id ?? '')) {
+      try {
+        await this.verifyAndApplyPayment(reference, query.transaction_id!);
+        result = 'success';
+      } catch (error) {
+        if (error instanceof ServiceUnavailableException) throw error;
+        this.logger.warn(`Flutterwave callback could not verify payment reference ${reference}.`);
+        result = 'failed';
+      }
+    } else if (status === 'cancelled' || status === 'failed') result = 'failed';
+    const payment = reference ? await this.prisma.admissionPayment.findUnique({ where: { transactionReference: reference }, select: { application: { select: { applicationNumber: true } } } }) : null;
+    return this.paymentResultUrl(payment?.application.applicationNumber ?? '', result);
+  }
+
+  private paymentResultUrl(applicationNumber: string, result: string) {
+    const origins = this.config.get<string[]>('frontendOrigins') ?? ['https://cesmas.onrender.com'];
+    const url = new URL('/apply/payment-result', origins[0] ?? 'https://cesmas.onrender.com');
+    if (applicationNumber) url.searchParams.set('reference', applicationNumber);
+    url.searchParams.set('result', result);
+    return url.toString();
+  }
+
+  async handleFlutterwaveWebhook(signature: string | undefined, body: Record<string, unknown>) {
+    const { secretHash } = this.flutterwaveConfig();
+    const received = typeof signature === 'string' ? Buffer.from(signature) : Buffer.alloc(0);
+    const expected = Buffer.from(secretHash);
+    if (received.length !== expected.length || !timingSafeEqual(received, expected)) throw new UnauthorizedException('Invalid Flutterwave webhook signature.');
+    const data = body && typeof body.data === 'object' && body.data !== null ? body.data as Record<string, unknown> : {};
+    const reference = typeof data.tx_ref === 'string' ? data.tx_ref : '';
+    const transactionId = typeof data.id === 'number' || typeof data.id === 'string' ? String(data.id) : '';
+    if (body.event !== 'charge.completed' && data.status !== 'successful') return { received: true };
+    if (!reference || !/^\d+$/.test(transactionId)) throw new BadRequestException('Invalid Flutterwave payment event.');
+    await this.verifyAndApplyPayment(reference, transactionId);
+    return { received: true };
+  }
+
+  async publicApplicationPaymentStatus(applicationNumber: string) {
+    const application = await this.prisma.admissionApplication.findUnique({ where: { applicationNumber }, select: { applicationNumber: true, status: true, feeStatus: true, feeAmount: true, currency: true } });
+    if (!application) throw new NotFoundException('Application not found.');
+    return { id: application.applicationNumber, status: ({ PAYMENT_REQUIRED: 'Payment required', UNDER_REVIEW: 'Under review', OFFER_ISSUED: 'Offer issued', ACCEPTED: 'Accepted', DOCUMENTS_NEEDED: 'Documents needed', DECLINED: 'Declined' } as Record<string, string>)[application.status] ?? 'Under review', feeStatus: ({ NOT_REQUIRED: 'Not required', PENDING: 'Pending', PAID: 'Paid' } as Record<string, string>)[application.feeStatus] ?? 'Not required', feeAmount: application.feeAmount, currency: application.currency };
   }
 }

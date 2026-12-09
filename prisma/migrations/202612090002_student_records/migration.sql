@@ -8,7 +8,7 @@ CREATE TABLE "students" (
     "programme" TEXT NOT NULL,
     "level" TEXT NOT NULL,
     "status" TEXT NOT NULL DEFAULT 'ACTIVE',
-    "outstanding_balance" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "outstanding_balance" DECIMAL(14,2),
     "date_of_birth" DATE,
     "gender" TEXT,
     "faculty" TEXT,

@@ -6,7 +6,7 @@ NestJS REST API foundation for CESMAS, with PostgreSQL via Prisma and Neon.
 
 Requirements: Node.js 20+, npm, and a PostgreSQL/Neon database.
 
-1. Run `neon env pull` to load the linked branch's database and Object Storage credentials into `.env.local`, then set two distinct random JWT secrets (at least 32 characters each) in `.env.local`. Configure all four `ZOHO_MAIL_*` variables for institution verification emails. The API URL must include the Zoho account ID and end in `/messages`; the access token needs the `ZohoMail.messages.CREATE` scope. Zoho access tokens expire after one hour, so configure `ZOHO_MAIL_CLIENT_ID`, `ZOHO_MAIL_CLIENT_SECRET`, `ZOHO_MAIL_REFRESH_TOKEN`, and `ZOHO_MAIL_TOKEN_URL` to enable automatic renewal. Alternatively, copy `.env.example` to `.env` and fill in all values.
+1. Run `neon env pull` to load the linked branch's database and Object Storage credentials into `.env.local`, then set two distinct random JWT secrets (at least 32 characters each) in `.env.local`. Configure all four `ZOHO_MAIL_*` variables for institution verification emails. The API URL must include the Zoho account ID and end in `/messages`; the access token needs the `ZohoMail.messages.CREATE` scope. Zoho access tokens expire after one hour, so configure `ZOHO_MAIL_CLIENT_ID`, `ZOHO_MAIL_CLIENT_SECRET`, `ZOHO_MAIL_REFRESH_TOKEN`, and `ZOHO_MAIL_TOKEN_URL` to enable automatic renewal. To accept paid admissions, also configure `FLW_SECRET_KEY`, a random `FLW_SECRET_HASH` of at least 32 characters, and `FLW_CALLBACK_URL` set to `https://<api-host>/api/v1/admissions/public/payments/callback`; configure that same secret hash in Flutterwave's webhook settings and use `https://<api-host>/api/v1/admissions/public/payments/webhook` as the webhook URL. Alternatively, copy `.env.example` to `.env` and fill in all values.
 2. Install dependencies: `npm install`.
 3. Generate Prisma client: `npm run prisma:generate`.
 4. Apply schema migrations: `npm run prisma:migrate:dev`.
@@ -18,7 +18,7 @@ Swagger UI: `http://localhost:3000/api/docs`.
 
 ## Deploy to Render
 
-Create a Render Web Service from this directory (or use the included `render.yaml`). Configure `DATABASE_URL`, `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `FRONTEND_ORIGINS`, and all four required `ZOHO_MAIL_*` values in Render environment settings. Configure `ZOHO_MAIL_CLIENT_ID`, `ZOHO_MAIL_CLIENT_SECRET`, `ZOHO_MAIL_REFRESH_TOKEN`, and `ZOHO_MAIL_TOKEN_URL` there as well for automatic renewal. Set `FRONTEND_ORIGINS` to a comma-separated list of allowed origins. The build generates the Prisma client and compiles NestJS; startup applies committed migrations before starting the service. Never commit `.env` or production secrets.
+Create a Render Web Service from this directory (or use the included `render.yaml`). Configure `DATABASE_URL`, `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `FRONTEND_ORIGINS`, and all four required `ZOHO_MAIL_*` values in Render environment settings. Configure `ZOHO_MAIL_CLIENT_ID`, `ZOHO_MAIL_CLIENT_SECRET`, `ZOHO_MAIL_REFRESH_TOKEN`, and `ZOHO_MAIL_TOKEN_URL` there as well for automatic renewal. For paid admission cycles, set `FLW_SECRET_KEY`, `FLW_SECRET_HASH`, and `FLW_CALLBACK_URL` in Render, then configure Flutterwave's webhook with the same secret hash and webhook URL above. Set `FRONTEND_ORIGINS` to a comma-separated list of allowed origins. The build generates the Prisma client and compiles NestJS; startup applies committed migrations before starting the service. Never commit `.env` or production secrets.
 
 The basic health route checks that the API process is serving requests. The integration route checks live database connectivity and Object Storage operations.
 
@@ -33,8 +33,23 @@ The basic health route checks that the API process is serving requests. The inte
 - `PATCH /api/v1/admissions/applications/:applicationNumber` — updates an application decision. Requires Admissions approve permission and refuses review while a configured fee is pending.
 - `GET /api/v1/admissions/public/cycles/:slug` — returns the public form configuration and whether the cycle is accepting applications.
 - `POST /api/v1/admissions/public/cycles/:slug/applications` — validates and persists an application submitted through a public link. Duplicate email submissions to the same cycle are rejected.
+- `POST /api/v1/admissions/public/applications/lookup` — retrieves an application when both the high-entropy application reference and matching email are supplied.
+- `POST /api/v1/admissions/public/applications/:applicationNumber/payment` — starts or reuses one Flutterwave checkout for a pending application fee; the applicant's email must match.
+- `GET /api/v1/admissions/public/applications/:applicationNumber/payment-status` — returns the fee status using the unguessable application reference.
+- `GET /api/v1/admissions/public/payments/callback` — Flutterwave return endpoint; verifies the transaction server-side before marking the fee paid.
+- `POST /api/v1/admissions/public/payments/webhook` — validates `verif-hash`, then verifies payment details with Flutterwave before updating the application.
 
-Admission cycles and applications are stored in Postgres and isolated by institution. Paid cycles can record a fee as pending; a payment provider must be connected before applicants can pay and before those applications can proceed to review.
+Admission cycles and applications are stored in Postgres and isolated by institution. Paid cycles cannot be created until Flutterwave checkout and callback settings are present. Fees stay pending until a verified Flutterwave transaction matches the stored application reference, exact fee amount, and currency. Never mark a fee as paid from a browser redirect alone.
+
+### Students
+
+- `GET /api/v1/students` — returns a tenant-scoped, searchable, filtered, paginated student directory, summary counts, programmes, and effective UI capabilities. Requires Students view permission.
+- `GET /api/v1/students/:studentNumber` — returns a saved student profile; Class Tutors are limited to their assigned programmes.
+- `POST /api/v1/students` — creates a student with required name, unique institutional email, configured programme, and academic level. Requires create permission.
+- `PATCH /api/v1/students/:studentNumber` — updates validated profile fields. Requires create permission.
+- `DELETE /api/v1/students/:studentNumber` and `DELETE /api/v1/students` — remove one record or up to 100 selected records within the signed-in institution. Bulk deletion is transactional.
+
+Student profiles and admission applications are separate records. Accepting an application does not automatically create a student account or student record.
 
 - `GET /api/v1/health` — process health and timestamp.
 - `POST /api/v1/auth/institutions` — create a pending institution and send a verification code to the first administrator's email.
