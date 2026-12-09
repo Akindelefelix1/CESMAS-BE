@@ -84,7 +84,17 @@ SELECT
       'address', concat_ws(', ', i."address_line_1", i."address_line_2", i."city", i."state", i."country")
     ),
     'payer', jsonb_build_object('name', a."name", 'email', a."email", 'phone', a."phone", 'applicationNumber', a."application_number", 'programme', a."programme"),
-    'payment', jsonb_build_object('description', 'Application fee · ' || a."application_number", 'amount', p."amount", 'currency', p."currency', 'method', 'FLUTTERWAVE', 'provider', 'FLUTTERWAVE', 'providerReference', p."transaction_reference", 'providerTransactionId', p."provider_transaction_id", 'academicSession', c."academic_session", 'notes', null),
+    'payment', jsonb_build_object(
+      'description', concat('Application fee - ', a."application_number"),
+      'amount', p."amount",
+      'currency', p."currency",
+      'method', 'FLUTTERWAVE',
+      'provider', 'FLUTTERWAVE',
+      'providerReference', p.transaction_reference,
+      'providerTransactionId', p.provider_transaction_id,
+      'academicSession', c.academic_session,
+      'notes', NULL
+    ),
     'invoice', null,
     'totals', jsonb_build_object('subtotal', p."amount", 'discount', 0, 'tax', 0, 'fees', 0, 'total', p."amount", 'amountReceived', p."amount", 'balanceDueAfterPayment', 0),
     'capturedBy', 'Flutterwave'

@@ -23,7 +23,7 @@ export class AdmissionsService {
     if (name.length < 3 || name.length > 120) throw new BadRequestException('Enter a name between 3 and 120 characters.');
     if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BadRequestException('Enter a valid email address.');
 
-    if (password.length < 12 || password.length > 1024) throw new BadRequestException('Password must contain at least 12 characters and no more than 1024.');
+    if (password.length < 8 || password.length > 1024) throw new BadRequestException('Password must contain at least 8 characters and no more than 1024.');
     if (await this.prisma.applicantAccount.findUnique({ where: { email }, select: { id: true } })) throw new ConflictException('An applicant account already exists for this email. Sign in instead.');
     const pending = await this.prisma.applicantAccountVerification.findUnique({ where: { email } });
     if (pending && pending.expiresAt > new Date()) {

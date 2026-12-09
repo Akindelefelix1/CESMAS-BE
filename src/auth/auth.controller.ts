@@ -22,6 +22,8 @@ export class AuthController {
   @Post('refresh') refresh(@Body('refreshToken') token: string) { return this.auth.refresh(token); }
   @UseGuards(JwtAuthGuard) @Get('me') me(@Req() request: AuthenticatedRequest) { return request.authUser; }
   @UseGuards(JwtAuthGuard) @Get('profile') profile(@Req() request: AuthenticatedRequest) { return this.auth.getProfile(request.authUser.sub); }
+  @UseGuards(JwtAuthGuard) @Get('institution-settings') institutionSettings(@Req() request: AuthenticatedRequest) { return this.auth.getInstitutionSettings(request.authUser.sub); }
+  @UseGuards(JwtAuthGuard) @Patch('institution-settings') updateInstitutionSettings(@Req() request: AuthenticatedRequest, @Body() body: Record<string, unknown>) { return this.auth.updateInstitutionSettings(request.authUser.sub, body); }
   @UseGuards(JwtAuthGuard) @Get('access-policy') accessPolicy(@Req() request: AuthenticatedRequest) { return this.auth.getAccessPolicy(request.authUser.sub); }
   @UseGuards(JwtAuthGuard) @Get('role-permissions') rolePermissions(@Req() request: AuthenticatedRequest, @Query('role') role: string) { return this.auth.getRolePermissions(request.authUser.sub, role); }
   @UseGuards(JwtAuthGuard) @Patch('role-permissions') updateRolePermissions(@Req() request: AuthenticatedRequest, @Body() body: { role?: unknown; modules?: unknown }) { return this.auth.updateRolePermissions(request.authUser.sub, body); }

@@ -33,7 +33,7 @@ export class GradingService {
     const year = Number(new Intl.DateTimeFormat('en', { timeZone: institution?.timezone ?? 'Africa/Lagos', year: 'numeric' }).format(new Date()));
     const start = month >= (institution?.academicYearStartMonth ?? 9) ? year : year - 1;
     const defaults = defaultPermissions(actor.role).find((item) => item.path === '/grading');
-    const currentSession = `${start}/${start + 1}`;
+    const currentSession = typeof data.currentAcademicSession === 'string' && /^\d{4}\/\d{4}$/.test(data.currentAcademicSession) && Number(data.currentAcademicSession.slice(5)) === Number(data.currentAcademicSession.slice(0, 4)) + 1 ? data.currentAcademicSession : `${start}/${start + 1}`;
     const offeringSessions = await this.prisma.courseOffering.findMany({ where: { institutionId: actor.institutionId }, distinct: ['academicSession'], select: { academicSession: true } });
     return { schemes: schemes.map((item) => ({ ...item, criteria: item.criteria })), approvalPolicy: Array.isArray(policy?.roles) ? policy.roles : [], programmes: ['All programmes', ...programmes], currentSession, sessions: [...new Set([currentSession, ...schemes.map((item) => item.academicSession), ...offeringSessions.map((item) => item.academicSession)])].sort().reverse(), permissions: { canManage: actor.role === 'Institution Administrator' || (permission?.create ?? defaults?.create ?? false), canApprove: permission?.approve ?? defaults?.approve ?? false } };
   }
@@ -210,22 +210,33 @@ export class GradingService {
     const activePolicy = Array.isArray(policy?.roles) ? policy.roles : [];
     const complete = criteria.every((item) => item.weight === 0 || Number.isFinite(scores[item.id]));
     const status = !complete ? 'DRAFT' : activePolicy.length ? 'PENDING_APPROVAL' : 'AWAITING_APPROVAL_SETUP';
-    return this.prisma.courseGradeRecord.upsert({ where: { studentId_offeringId: { studentId: student.id, offeringId } }, create: { institutionId: actor.institutionId, studentId: student.id, offeringId, scores: scores as Prisma.InputJsonValue, status, approvalPolicy: activePolicy as Prisma.InputJsonValue, approvals: [], updatedBy: actor.id }, update: { scores: scores as Prisma.InputJsonValue, status, approvalPolicy: activePolicy as Prisma.InputJsonValue, approvals: [], updatedBy: actor.id } });
+    return this.prisma.$transaction(async (tx) => {
+      const existing = await tx.courseGradeRecord.findUnique({ where: { studentId_offeringId: { studentId: student.id, offeringId } } });
+      if (existing?.status === 'APPROVED') throw new ConflictException('This result has been released and cannot be edited. Contact the registrar to request a controlled amendment.');
+      return tx.courseGradeRecord.upsert({ where: { studentId_offeringId: { studentId: student.id, offeringId } }, create: { institutionId: actor.institutionId, studentId: student.id, offeringId, scores: scores as Prisma.InputJsonValue, status, approvalPolicy: activePolicy as Prisma.InputJsonValue, approvals: [], updatedBy: actor.id }, update: { scores: scores as Prisma.InputJsonValue, status, approvalPolicy: activePolicy as Prisma.InputJsonValue, approvals: [], updatedBy: actor.id } });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
   }
 
   async approve(userId: string, studentNumber: string, offeringId: string) {
     const actor = await this.actor(userId, 'approve');
     const user = await this.prisma.user.findUnique({ where: { id: actor.id }, select: { name: true } });
-    const student = await this.prisma.student.findFirst({ where: { institutionId: actor.institutionId, studentNumber } });
-    const record = student ? await this.prisma.courseGradeRecord.findFirst({ where: { institutionId: actor.institutionId, studentId: student.id, offeringId } }) : null;
-    if (!record || record.status !== 'PENDING_APPROVAL') throw new NotFoundException('Pending result not found.');
-    const registration = await this.prisma.courseRegistration.findFirst({ where: { institutionId: actor.institutionId, studentId: record.studentId, offeringId, status: 'APPROVED' } });
-    if (!registration) throw new ConflictException('The course registration is no longer approved, so its result cannot be released.');
-    const policy = Array.isArray(record.approvalPolicy) ? record.approvalPolicy as string[] : [];
-    const approvals = Array.isArray(record.approvals) ? record.approvals as { role: string; approvedBy: string; approvedAt: string }[] : [];
-    if (policy[approvals.length] !== actor.role) throw new ForbiddenException('This result is waiting for a different approval role.');
-    if (approvals.some((item) => item.role === actor.role)) throw new ConflictException('This approval stage was already completed.');
-    const next = [...approvals, { role: actor.role, approvedBy: user?.name ?? actor.id, approvedAt: new Date().toISOString() }];
-    return this.prisma.courseGradeRecord.update({ where: { id: record.id }, data: { approvals: next, status: next.length === policy.length ? 'APPROVED' : 'PENDING_APPROVAL' } });
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const student = await tx.student.findFirst({ where: { institutionId: actor.institutionId, studentNumber } });
+        const record = student ? await tx.courseGradeRecord.findFirst({ where: { institutionId: actor.institutionId, studentId: student.id, offeringId } }) : null;
+        if (!record || record.status !== 'PENDING_APPROVAL') throw new NotFoundException('Pending result not found.');
+        const registration = await tx.courseRegistration.findFirst({ where: { institutionId: actor.institutionId, studentId: record.studentId, offeringId, status: 'APPROVED' } });
+        if (!registration) throw new ConflictException('The course registration is no longer approved, so its result cannot be released.');
+        const policy = Array.isArray(record.approvalPolicy) ? record.approvalPolicy as string[] : [];
+        const approvals = Array.isArray(record.approvals) ? record.approvals as { role: string; approvedBy: string; approvedAt: string }[] : [];
+        if (policy[approvals.length] !== actor.role) throw new ForbiddenException('This result is waiting for a different approval role.');
+        if (approvals.some((item) => item.role === actor.role)) throw new ConflictException('This approval stage was already completed.');
+        const next = [...approvals, { role: actor.role, approvedBy: user?.name ?? actor.id, approvedAt: new Date().toISOString() }];
+        return tx.courseGradeRecord.update({ where: { id: record.id }, data: { approvals: next, status: next.length === policy.length ? 'APPROVED' : 'PENDING_APPROVAL' } });
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034') throw new ConflictException('This result changed while it was being approved. Refresh and review the current approval stage.');
+      throw error;
+    }
   }
 }

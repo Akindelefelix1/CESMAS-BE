@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, HttpException, HttpStatus, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, HttpException, HttpStatus, Injectable, Logger, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import * as argon2 from 'argon2';
@@ -44,6 +44,44 @@ export class AuthService {
     const user = await this.prisma.user.findUnique({ where: { id: userId }, include: { institution: { select: { name: true } } } });
     if (!user || !user.active) throw new UnauthorizedException();
     return this.profileResponse(user);
+  }
+
+  async getInstitutionSettings(userId: string) {
+    const actor = await this.prisma.user.findUnique({ where: { id: userId }, select: { institutionId: true, active: true, role: true } });
+    if (!actor?.active) throw new UnauthorizedException();
+    if (actor.role !== 'Institution Administrator') throw new ForbiddenException('Only an Institution Administrator can manage institution settings.');
+    const [institution, config] = await Promise.all([
+      this.prisma.institution.findUnique({ where: { id: actor.institutionId }, select: { name: true, timezone: true, currency: true, academicYearStartMonth: true } }),
+      this.prisma.institutionAcademicConfig.findUnique({ where: { institutionId: actor.institutionId }, select: { data: true } }),
+    ]);
+    if (!institution) throw new NotFoundException('Institution not found.');
+    const data = config?.data && typeof config.data === 'object' && !Array.isArray(config.data) ? config.data as Record<string, unknown> : {};
+    const month = Number(new Intl.DateTimeFormat('en', { timeZone: institution.timezone, month: 'numeric' }).format(new Date()));
+    const year = Number(new Intl.DateTimeFormat('en', { timeZone: institution.timezone, year: 'numeric' }).format(new Date()));
+    const start = month >= institution.academicYearStartMonth ? year : year - 1;
+    const configuredSession = typeof data.currentAcademicSession === 'string' && /^\d{4}\/\d{4}$/.test(data.currentAcademicSession) && Number(data.currentAcademicSession.slice(5)) === Number(data.currentAcademicSession.slice(0, 4)) + 1 ? data.currentAcademicSession : `${start}/${start + 1}`;
+    return { institution: institution.name, currency: institution.currency, timezone: institution.timezone, academicSession: configuredSession };
+  }
+
+  async updateInstitutionSettings(userId: string, input: Record<string, unknown>) {
+    const actor = await this.prisma.user.findUnique({ where: { id: userId }, select: { institutionId: true, active: true, role: true } });
+    if (!actor?.active) throw new UnauthorizedException();
+    if (actor.role !== 'Institution Administrator') throw new ForbiddenException('Only an Institution Administrator can manage institution settings.');
+    const institution = typeof input.institution === 'string' ? input.institution.trim() : '';
+    const currency = typeof input.currency === 'string' ? input.currency : '';
+    const timezone = typeof input.timezone === 'string' ? input.timezone : '';
+    const academicSession = typeof input.academicSession === 'string' ? input.academicSession : '';
+    if (institution.length < 2 || institution.length > 160) throw new BadRequestException('Institution name must contain 2 to 160 characters.');
+    if (!/^[A-Z]{3}$/.test(currency)) throw new BadRequestException('Currency must be a three-letter ISO code such as NGN.');
+    try { new Intl.DateTimeFormat('en', { timeZone: timezone }).format(new Date()); } catch { throw new BadRequestException('Choose a valid timezone.'); }
+    if (!/^\d{4}\/\d{4}$/.test(academicSession) || Number(academicSession.slice(5)) !== Number(academicSession.slice(0, 4)) + 1) throw new BadRequestException('Academic session must use consecutive years, such as 2026/2027.');
+    await this.prisma.$transaction(async (tx) => {
+      const current = await tx.institutionAcademicConfig.findUnique({ where: { institutionId: actor.institutionId }, select: { data: true } });
+      const data = current?.data && typeof current.data === 'object' && !Array.isArray(current.data) ? current.data as Record<string, unknown> : {};
+      await tx.institution.update({ where: { id: actor.institutionId }, data: { name: institution, currency, timezone } });
+      await tx.institutionAcademicConfig.upsert({ where: { institutionId: actor.institutionId }, create: { institutionId: actor.institutionId, data: { currentAcademicSession: academicSession } }, update: { data: { ...data, currentAcademicSession: academicSession } } });
+    });
+    return this.getInstitutionSettings(userId);
   }
 
   async getAccessPolicy(userId: string) {
@@ -231,7 +269,7 @@ export class AuthService {
     const password = typeof input.password === 'string' ? input.password : '';
     if (token.length !== 64 || !/^[a-f0-9]{64}$/.test(token)) throw new BadRequestException('This invitation link is invalid.');
     if (name.length < 2 || name.length > 120) throw new BadRequestException('Enter your full name.');
-    if (password.length < 12) throw new BadRequestException('Password must contain at least 12 characters.');
+    if (password.length < 8) throw new BadRequestException('Password must contain at least 8 characters.');
     if (password.length > 1024) throw new BadRequestException('Password must be no longer than 1024 characters.');
     const invitation = await this.prisma.invitation.findUnique({ where: { tokenHash: this.hash(token) }, include: { institution: { select: { name: true } } } });
     if (!invitation || invitation.acceptedAt || invitation.expiresAt <= new Date()) throw new BadRequestException('This invitation is invalid or has expired. Ask your institution administrator to send another.');
@@ -360,7 +398,7 @@ export class AuthService {
         if (!programmeNames.has((lecture.programme as string).trim().toLowerCase()) || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(lecture.startTime as string) || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(lecture.endTime as string) || (lecture.endTime as string) <= (lecture.startTime as string)) throw new BadRequestException(`tutorAssignments[${index}].fixedLectureTimes[${slotIndex}] has an invalid programme or time range.`);
       }
     }
-    const json = JSON.parse(JSON.stringify({ units, departments, programmes, tutorAssignments: assignments }));
+    const json = JSON.parse(JSON.stringify({ ...existing, units, departments, programmes, tutorAssignments: assignments }));
     return (await this.prisma.institutionAcademicConfig.upsert({ where: { institutionId: user.institutionId }, create: { institutionId: user.institutionId, data: json }, update: { data: json } })).data;
   }
 

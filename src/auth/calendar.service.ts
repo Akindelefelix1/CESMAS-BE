@@ -60,7 +60,9 @@ export class CalendarService {
     const month = Number(new Intl.DateTimeFormat('en', { timeZone: institution?.timezone ?? 'Africa/Lagos', month: 'numeric' }).format(new Date()));
     const year = Number(new Intl.DateTimeFormat('en', { timeZone: institution?.timezone ?? 'Africa/Lagos', year: 'numeric' }).format(new Date()));
     const start = month >= (institution?.academicYearStartMonth ?? 9) ? year : year - 1;
-    if (!sessions.includes(`${start}/${start + 1}`)) sessions.unshift(`${start}/${start + 1}`);
+    const computedSession = `${start}/${start + 1}`;
+    const currentSession = typeof structure.currentAcademicSession === 'string' && /^\d{4}\/\d{4}$/.test(structure.currentAcademicSession) && Number(structure.currentAcademicSession.slice(5)) === Number(structure.currentAcademicSession.slice(0, 4)) + 1 ? structure.currentAcademicSession : computedSession;
+    if (!sessions.includes(currentSession)) sessions.unshift(currentSession);
     return {
       categories, scopeTypes, sessions, cohorts,
       departments: canManageCalendar && Array.isArray(structure.departments) ? structure.departments : [],
@@ -69,7 +71,7 @@ export class CalendarService {
       fixedLectureTimes: (canManageCalendar ? tutorAssignments : actor.role === 'Class Tutor' && myAssignment ? [myAssignment] : []).flatMap((assignment) => Array.isArray(assignment.fixedLectureTimes) ? assignment.fixedLectureTimes.filter((slot): slot is Record<string, unknown> => Boolean(slot && typeof slot === 'object')).map((slot) => ({ ...slot, tutorName: typeof assignment.tutorName === 'string' ? assignment.tutorName : 'Teaching staff' })) : []),
       staffGroups: canManageCalendar ? [...new Set(assignments.map((item) => item.role).filter((item): item is string => typeof item === 'string' && !['Applicant', 'Parent / Sponsor', 'Alumnus', 'Student'].includes(item)))].sort() : [],
       myCohort: student ? `${student.programme} · ${student.level}` : '',
-      currentSession: `${start}/${start + 1}`, timeZone: institution?.timezone ?? 'Africa/Lagos',
+      currentSession, timeZone: institution?.timezone ?? 'Africa/Lagos',
       permissions: { canCreateEvent: canManageCalendar, canScheduleClass: canCreateEvent, canApprove, isClassTutor: actor.role === 'Class Tutor' },
     };
   }

@@ -72,11 +72,14 @@ export class RegistrationService {
 
   async dashboard(userId: string, query: Record<string, string>) {
     const actor = await this.actor(userId);
-    const [student, assigned, programmes, institution] = await Promise.all([
+    const [student, assigned, programmes, institution, academicConfig] = await Promise.all([
       this.studentRecord(actor), this.assignedProgrammes(actor), this.programmes(actor.institutionId),
       this.prisma.institution.findUnique({ where: { id: actor.institutionId }, select: { timezone: true, academicYearStartMonth: true } }),
+      this.prisma.institutionAcademicConfig.findUnique({ where: { institutionId: actor.institutionId }, select: { data: true } }),
     ]);
-    const academicSession = this.validateSession(query.academicSession ?? this.currentSession(institution?.timezone ?? 'Africa/Lagos', institution?.academicYearStartMonth ?? 9));
+    const configData = academicConfig?.data && typeof academicConfig.data === 'object' && !Array.isArray(academicConfig.data) ? academicConfig.data as Record<string, unknown> : {};
+    const currentSession = typeof configData.currentAcademicSession === 'string' ? this.validateSession(configData.currentAcademicSession) : this.currentSession(institution?.timezone ?? 'Africa/Lagos', institution?.academicYearStartMonth ?? 9);
+    const academicSession = this.validateSession(query.academicSession ?? currentSession);
     const semester = query.semester ?? 'First semester';
     if (!semesters.includes(semester)) throw new BadRequestException('Choose a valid semester.');
     const requestedProgramme = query.programme && query.programme !== 'All programmes' ? query.programme : undefined;
@@ -118,7 +121,7 @@ export class RegistrationService {
       registrations: registrations.map((row) => this.normalizeRegistration(row)),
       summary: { registrationCount: matchedCount, studentsRegistered: distinctStudents.length, totalCredits: student ? registrations.reduce((sum, row) => sum + row.offering.credits, 0) : offerings.reduce((sum, offering) => sum + offering.credits * (statsByOffering.get(offering.id)?.registered ?? 0), 0) },
       programmes: assigned ? programmes.filter((name) => assigned.has(name)) : programmes,
-      levels, sessions, currentSession: this.currentSession(institution?.timezone ?? 'Africa/Lagos', institution?.academicYearStartMonth ?? 9),
+      levels, sessions, currentSession,
       permissions: { canManageCourses: actor.role === 'Institution Administrator' || (permission?.create ?? defaults?.create ?? false), canReview: permission?.approve ?? defaults?.approve ?? false, canExport: permission?.export ?? defaults?.export ?? false },
     };
   }

@@ -29,5 +29,5 @@ export class OnboardInstitutionDto {
   @ApiProperty({ example: 9, minimum: 1, maximum: 12 }) @IsInt() @Min(1) @Max(12) academicYearStartMonth!: number;
   @ApiProperty() @IsString() @MinLength(2) ownerName!: string;
   @ApiProperty() @IsEmail() ownerEmail!: string;
-  @ApiProperty({ minLength: 12 }) @IsString() @MinLength(12) ownerPassword!: string;
+  @ApiProperty({ minLength: 8 }) @IsString() @MinLength(8) ownerPassword!: string;
 }
