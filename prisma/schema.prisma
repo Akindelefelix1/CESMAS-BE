@@ -82,6 +82,8 @@ model AdmissionApplication {
   institution     Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
   cycleId         String   @db.Uuid @map("cycle_id")
   cycle           AdmissionCycle @relation(fields: [cycleId], references: [id], onDelete: Restrict)
+  applicantAccountId String? @db.Uuid @map("applicant_account_id")
+  applicantAccount ApplicantAccount? @relation(fields: [applicantAccountId], references: [id], onDelete: SetNull)
   applicationNumber String @unique @map("application_number")
   name            String
   email           String
@@ -101,9 +103,37 @@ model AdmissionApplication {
   @@unique([institutionId, cycleId, email])
   @@index([institutionId, submittedAt])
   @@index([institutionId, status])
+  @@index([applicantAccountId, submittedAt])
   @@map("admission_applications")
 }
 
+model ApplicantAccount {
+  id              String   @id @default(uuid()) @db.Uuid
+  email           String   @unique
+  name            String
+  passwordHash    String   @map("password_hash")
+  emailVerifiedAt DateTime @map("email_verified_at")
+  refreshHash     String?  @map("refresh_hash")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+  applications    AdmissionApplication[]
+  @@map("applicant_accounts")
+}
+
+model ApplicantAccountVerification {
+  id           String   @id @default(uuid()) @db.Uuid
+  email        String   @unique
+  name         String
+  passwordHash String   @map("password_hash")
+  codeHash     String   @map("code_hash")
+  expiresAt    DateTime @map("expires_at")
+  attempts     Int      @default(0)
+  resendCount  Int      @default(0) @map("resend_count")
+  lastSentAt   DateTime @default(now()) @map("last_sent_at")
+  createdAt    DateTime @default(now()) @map("created_at")
+  @@index([expiresAt])
+  @@map("applicant_account_verifications")
+}
 model AdmissionPayment {
   id                    String   @id @default(uuid()) @db.Uuid
   institutionId         String   @db.Uuid @map("institution_id")

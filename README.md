@@ -24,6 +24,8 @@ The basic health route checks that the API process is serving requests. The inte
 
 ## Current API surface
 
+Apply new schema changes before deploying the API with `npm run prisma:migrate:deploy`. Applicant account creation also requires the configured Zoho Mail verification service.
+
 ### Admissions
 
 - `GET /api/v1/admissions` — returns the signed-in institution's application cycles, submitted applications, and configured academic programmes. Requires Admissions view permission.
@@ -32,7 +34,13 @@ The basic health route checks that the API process is serving requests. The inte
 - `GET /api/v1/admissions/applications/:applicationNumber` — returns an application from the signed-in institution. Requires Admissions view permission.
 - `PATCH /api/v1/admissions/applications/:applicationNumber` — updates an application decision. Requires Admissions approve permission and refuses review while a configured fee is pending.
 - `GET /api/v1/admissions/public/cycles/:slug` — returns the public form configuration and whether the cycle is accepting applications.
-- `POST /api/v1/admissions/public/cycles/:slug/applications` — validates and persists an application submitted through a public link. Duplicate email submissions to the same cycle are rejected.
+- `POST /api/v1/admissions/public/applicants/register` — creates a pending applicant account with an Argon2 password hash and sends an email verification code.
+- `POST /api/v1/admissions/public/applicants/verify` — verifies the six-digit code, creates the account, links earlier applications with the verified email, and returns an applicant session.
+- `POST /api/v1/admissions/public/applicants/login` and `/refresh` — issue and rotate applicant sessions. Applicant tokens use a separate guard and refresh hash from institution users.
+- `POST /api/v1/admissions/public/applicants/resend-verification` — resends a time-limited code subject to resend and attempt limits.
+- `POST /api/v1/admissions/public/cycles/:slug/applications` — requires a verified applicant session, validates and links the application to that account. Duplicate email submissions to the same cycle are rejected.
+- `GET /api/v1/admissions/public/applicants/applications` — lists only applications linked to the signed-in applicant account.
+- `POST /api/v1/admissions/public/applicants/logout` — revokes the applicant refresh token.
 - `POST /api/v1/admissions/public/applications/lookup` — retrieves an application when both the high-entropy application reference and matching email are supplied.
 - `POST /api/v1/admissions/public/applications/:applicationNumber/payment` — starts or reuses one Flutterwave checkout for a pending application fee; the applicant's email must match.
 - `GET /api/v1/admissions/public/applications/:applicationNumber/payment-status` — returns the fee status using the unguessable application reference.

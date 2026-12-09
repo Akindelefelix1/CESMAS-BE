@@ -1,7 +1,10 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException, HttpException, HttpStatus, UnauthorizedException } from '@nestjs/common';
+import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
+import * as argon2 from 'argon2';
+import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../database/prisma.service';
+import { EmailService } from './email.service';
 import { defaultPermissions } from './role-permissions';
 
 const applicationStatuses = ['PAYMENT_REQUIRED', 'UNDER_REVIEW', 'OFFER_ISSUED', 'ACCEPTED', 'DOCUMENTS_NEEDED', 'DECLINED'];
@@ -10,8 +13,130 @@ const studyModes = ['On-site', 'Virtual'];
 @Injectable()
 export class AdmissionsService {
   private readonly logger = new Logger(AdmissionsService.name);
-  constructor(private readonly prisma: PrismaService, private readonly config: ConfigService) {}
+  constructor(private readonly prisma: PrismaService, private readonly config: ConfigService, private readonly jwt: JwtService, private readonly email: EmailService) {}
 
+  async registerApplicant(input: Record<string, unknown>) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new BadRequestException('Provide valid applicant account details.');
+    const name = typeof input.name === 'string' ? input.name.trim() : '';
+    const email = typeof input.email === 'string' ? input.email.trim().toLowerCase() : '';
+    const password = typeof input.password === 'string' ? input.password : '';
+    if (name.length < 3 || name.length > 120) throw new BadRequestException('Enter a name between 3 and 120 characters.');
+    if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BadRequestException('Enter a valid email address.');
+
+    if (password.length < 12 || password.length > 1024) throw new BadRequestException('Password must contain at least 12 characters and no more than 1024.');
+    if (await this.prisma.applicantAccount.findUnique({ where: { email }, select: { id: true } })) throw new ConflictException('An applicant account already exists for this email. Sign in instead.');
+    const pending = await this.prisma.applicantAccountVerification.findUnique({ where: { email } });
+    if (pending && pending.expiresAt > new Date()) {
+      if (pending.attempts >= 5) throw new HttpException('Too many verification attempts. Wait for the current code to expire before registering again.', HttpStatus.TOO_MANY_REQUESTS);
+      throw new ConflictException('A verification code was already sent. Verify it or request a new code.');
+    }
+    const code = String(randomInt(100_000, 1_000_000));
+    const passwordHash = await argon2.hash(password);
+    const codeHash = this.applicantCodeHash(email, code);
+    const now = new Date();
+    const verificationData = { name, passwordHash, codeHash, expiresAt: new Date(now.getTime() + 15 * 60_000), attempts: 0, resendCount: 0, lastSentAt: now };
+    if (pending) {
+      const replaced = await this.prisma.applicantAccountVerification.updateMany({ where: { id: pending.id, expiresAt: { lte: now } }, data: verificationData });
+      if (replaced.count !== 1) throw new ConflictException('A verification code was already sent. Verify it or request a new code.');
+    } else {
+      try { await this.prisma.applicantAccountVerification.create({ data: { email, ...verificationData } }); }
+      catch (error) { if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002') throw new ConflictException('A verification code was already sent. Verify it or request a new code.'); throw error; }
+    }
+    try { await this.email.sendInstitutionVerificationCode(email, 'CESMAS applicant account', code); } catch (error) { await this.prisma.applicantAccountVerification.deleteMany({ where: { email, codeHash } }); throw error; }
+    return { verificationRequired: true, email, expiresInMinutes: 15 };
+  }
+
+  async resendApplicantVerification(input: Record<string, unknown>) {
+    const email = typeof input?.email === 'string' ? input.email.trim().toLowerCase() : '';
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BadRequestException('Enter a valid email address.');
+    const verification = await this.prisma.applicantAccountVerification.findUnique({ where: { email } });
+    if (!verification || verification.expiresAt <= new Date()) throw new BadRequestException('No pending applicant verification was found. Register again to request a new code.');
+    if (verification.resendCount >= 5) throw new ConflictException('The verification code resend limit has been reached.');
+    if (Date.now() - verification.lastSentAt.getTime() < 60_000) throw new ConflictException('Wait one minute before requesting another verification code.');
+    const code = String(randomInt(100_000, 1_000_000));
+    await this.prisma.applicantAccountVerification.update({ where: { id: verification.id }, data: { codeHash: this.applicantCodeHash(email, code), expiresAt: new Date(Date.now() + 15 * 60_000), attempts: 0, resendCount: { increment: 1 }, lastSentAt: new Date() } });
+    await this.email.sendInstitutionVerificationCode(email, 'CESMAS applicant account', code);
+    return { sent: true, expiresInMinutes: 15 };
+  }
+
+  async verifyApplicant(input: Record<string, unknown>) {
+    const email = typeof input?.email === 'string' ? input.email.trim().toLowerCase() : '';
+    const code = typeof input?.code === 'string' ? input.code.trim() : '';
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !/^\d{6}$/.test(code)) throw new BadRequestException('Enter the valid email and six-digit verification code.');
+    const verification = await this.prisma.applicantAccountVerification.findUnique({ where: { email } });
+    const now = new Date();
+    if (!verification || verification.expiresAt <= now || verification.attempts >= 5) throw new BadRequestException('The verification code is invalid or expired. Request a new code.');
+    if (!this.matchesApplicantCode(email, code, verification.codeHash)) {
+      await this.prisma.applicantAccountVerification.updateMany({ where: { id: verification.id, attempts: { lt: 5 }, expiresAt: { gt: now } }, data: { attempts: { increment: 1 } } });
+      throw new BadRequestException('The verification code is incorrect.');
+    }
+    let account;
+    try {
+      account = await this.prisma.$transaction(async (tx) => {
+        const consumed = await tx.applicantAccountVerification.deleteMany({ where: { id: verification.id, attempts: { lt: 5 }, expiresAt: { gt: now } } });
+        if (consumed.count !== 1) throw new BadRequestException('The verification code is invalid or expired. Request a new code.');
+        const created = await tx.applicantAccount.create({ data: { email, name: verification.name, passwordHash: verification.passwordHash, emailVerifiedAt: now } });
+        await tx.admissionApplication.updateMany({ where: { email, applicantAccountId: null }, data: { applicantAccountId: created.id } });
+        return created;
+      });
+    } catch (error) {
+      if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002') throw new ConflictException('An applicant account already exists for this email. Sign in instead.');
+      throw error;
+    }
+    return this.issueApplicantSession(account);
+  }
+
+  async loginApplicant(input: Record<string, unknown>) {
+    const email = typeof input?.email === 'string' ? input.email.trim().toLowerCase() : '';
+    const password = typeof input?.password === 'string' ? input.password : '';
+    const account = await this.prisma.applicantAccount.findUnique({ where: { email } });
+    if (!account || !password || !await argon2.verify(account.passwordHash, password)) throw new UnauthorizedException('Email or password is incorrect.');
+    return this.issueApplicantSession(account);
+  }
+
+  async refreshApplicant(input: Record<string, unknown>) {
+    const token = typeof input?.refreshToken === 'string' ? input.refreshToken : '';
+    try {
+      const claims = await this.jwt.verifyAsync<{ sub: string; kind: string }>(token, { secret: this.config.getOrThrow<string>('JWT_REFRESH_SECRET') });
+      if (claims.kind !== 'applicant') throw new UnauthorizedException();
+      const account = await this.prisma.applicantAccount.findUnique({ where: { id: claims.sub } });
+      if (!account?.emailVerifiedAt || !account.refreshHash || account.refreshHash !== this.hashApplicantToken(token)) throw new UnauthorizedException();
+      return this.issueApplicantSession(account);
+    } catch { throw new UnauthorizedException('Applicant session is invalid or expired. Sign in again.'); }
+  }
+
+  async logoutApplicant(accountId: string) {
+    await this.prisma.applicantAccount.updateMany({ where: { id: accountId }, data: { refreshHash: null } });
+    return { success: true };
+  }
+
+  async applicantProfile(accountId: string) {
+    const account = await this.prisma.applicantAccount.findUnique({ where: { id: accountId }, select: { id: true, email: true, name: true, emailVerifiedAt: true } });
+    if (!account) throw new UnauthorizedException();
+    return { id: account.id, email: account.email, name: account.name, role: 'Applicant', emailVerified: Boolean(account.emailVerifiedAt) };
+  }
+
+  async applicantApplications(accountId: string) {
+    const applications = await this.prisma.admissionApplication.findMany({ where: { applicantAccountId: accountId }, include: { cycle: true }, orderBy: { submittedAt: 'desc' } });
+    return applications.map((application) => this.normalizeApplication(application));
+  }
+
+  private applicantCodeHash(email: string, code: string): string {
+    return createHmac('sha256', this.config.getOrThrow<string>('JWT_REFRESH_SECRET')).update(`applicant-verification:${email}:${code}`).digest('hex');
+  }
+  private matchesApplicantCode(email: string, code: string, expectedHash: string): boolean {
+    const provided = Buffer.from(this.applicantCodeHash(email, code), 'hex');
+    const expected = Buffer.from(expectedHash, 'hex');
+    return provided.length === expected.length && timingSafeEqual(provided, expected);
+  }
+  private hashApplicantToken(token: string): string { return createHash('sha256').update(token).digest('hex'); }
+  private async issueApplicantSession(account: { id: string; email: string; name: string; passwordHash?: string }) {
+    const payload = { sub: account.id, email: account.email, role: 'Applicant', kind: 'applicant' };
+    const accessToken = await this.jwt.signAsync(payload, { expiresIn: '15m' });
+    const refreshToken = await this.jwt.signAsync(payload, { secret: this.config.getOrThrow<string>('JWT_REFRESH_SECRET'), expiresIn: '7d' });
+    await this.prisma.applicantAccount.update({ where: { id: account.id }, data: { refreshHash: this.hashApplicantToken(refreshToken) } });
+    return { accessToken, refreshToken, user: { id: account.id, email: account.email, name: account.name, role: 'Applicant' } };
+  }
   private flutterwaveConfig() {
     const secretKey = this.config.get<string>('FLW_SECRET_KEY')?.trim();
     const secretHash = this.config.get<string>('FLW_SECRET_HASH')?.trim();
@@ -126,11 +251,13 @@ export class AdmissionsService {
     return { ...this.normalizeCycle(cycle), isOpen: cycle.status === 'OPEN' && this.dateOnly(cycle.closingDate) >= this.today(cycle.institution.timezone), institutionName: cycle.institution.name };
   }
 
-  async submitPublicApplication(slug: string, input: Record<string, unknown>) {
+  async submitPublicApplication(slug: string, input: Record<string, unknown>, applicantAccountId: string) {
     const cycle = await this.prisma.admissionCycle.findUnique({ where: { slug }, include: { institution: { select: { timezone: true } } } });
     if (!cycle || cycle.status !== 'OPEN' || this.dateOnly(cycle.closingDate) < this.today(cycle.institution.timezone)) throw new BadRequestException('This application cycle is closed.');
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new BadRequestException('Provide valid application details.');
-    const name = typeof input.name === 'string' ? input.name.trim() : '';
+    const applicantAccount = await this.prisma.applicantAccount.findUnique({ where: { id: applicantAccountId }, select: { id: true, email: true, name: true, emailVerifiedAt: true } });
+    if (!applicantAccount?.emailVerifiedAt) throw new UnauthorizedException('Verify your applicant account before submitting an application.');
+    const name = applicantAccount.name;
     const email = typeof input.email === 'string' ? input.email.trim().toLowerCase() : '';
     const phone = typeof input.phone === 'string' ? input.phone.trim() : '';
     const programme = typeof input.programme === 'string' ? input.programme.trim() : '';
@@ -139,6 +266,8 @@ export class AdmissionsService {
     const qualification = typeof input.qualification === 'string' ? input.qualification.trim() : '';
     if (name.length < 3 || name.length > 120) throw new BadRequestException('Enter a full name between 3 and 120 characters.');
     if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BadRequestException('Enter a valid email address.');
+    if (email !== applicantAccount.email) throw new ForbiddenException('Apply using the email address on your verified applicant account.');
+
     if (phone.length < 7 || phone.length > 40) throw new BadRequestException('Enter a valid phone number.');
     if (!(cycle.programmes as string[]).includes(programme)) throw new BadRequestException('Choose a programme available in this application cycle.');
     if (!(cycle.studyModes as string[]).includes(studyMode as string)) throw new BadRequestException('Choose an available study mode.');
@@ -149,7 +278,7 @@ export class AdmissionsService {
     const applicationNumber = `APP/${year}/${randomBytes(12).toString('hex').toUpperCase()}`;
     const feePending = cycle.feeType === 'Paid';
     try {
-      const application = await this.prisma.admissionApplication.create({ data: { institutionId: cycle.institutionId, cycleId: cycle.id, applicationNumber, name, email, phone, programme, studyMode: studyMode as string, previousSchool, qualification, status: feePending ? 'PAYMENT_REQUIRED' : 'UNDER_REVIEW', feeStatus: feePending ? 'PENDING' : 'NOT_REQUIRED', feeAmount: cycle.feeAmount, currency: cycle.currency }, include: { cycle: true } });
+      const application = await this.prisma.admissionApplication.create({ data: { institutionId: cycle.institutionId, cycleId: cycle.id, applicantAccountId: applicantAccount.id, applicationNumber, name, email, phone, programme, studyMode: studyMode as string, previousSchool, qualification, status: feePending ? 'PAYMENT_REQUIRED' : 'UNDER_REVIEW', feeStatus: feePending ? 'PENDING' : 'NOT_REQUIRED', feeAmount: cycle.feeAmount, currency: cycle.currency }, include: { cycle: true } });
       return this.normalizeApplication(application);
     } catch (error) {
       if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002') throw new ConflictException('An application already exists for this email and cycle. Contact admissions if you need help.');
