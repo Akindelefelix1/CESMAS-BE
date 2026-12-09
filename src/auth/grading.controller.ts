@@ -10,6 +10,8 @@ import { GradingService } from './grading.service';
 export class GradingController {
   constructor(private readonly grading: GradingService) {}
   @Get('dashboard') dashboard(@Req() req: AuthenticatedRequest) { return this.grading.dashboard(req.authUser.sub); }
+  @Get('courses') courses(@Req() req: AuthenticatedRequest) { return this.grading.courses(req.authUser.sub); }
+  @Get('transcripts') transcripts(@Req() req: AuthenticatedRequest, @Query() query: Record<string, string>) { return this.grading.transcripts(req.authUser.sub, query); }
   @Post('schemes') create(@Req() req: AuthenticatedRequest, @Body() body: Record<string, unknown>) { return this.grading.saveScheme(req.authUser.sub, body); }
   @Patch('schemes/:id') update(@Req() req: AuthenticatedRequest, @Param('id') id: string, @Body() body: Record<string, unknown>) { return this.grading.saveScheme(req.authUser.sub, body, id); }
   @Patch('schemes/:id/active') active(@Req() req: AuthenticatedRequest, @Param('id') id: string, @Body() body: Record<string, unknown>) { return this.grading.setActive(req.authUser.sub, id, body); }

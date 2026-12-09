@@ -5,13 +5,13 @@ import { defaultPermissions } from './role-permissions';
 
 const roles = ['Lecturer', 'HOD', 'Dean', 'Registrar', 'Institution Administrator'];
 const categories = ['attendance', 'assessment', 'project', 'exam', 'other'];
-type Actor = { id: string; institutionId: string; role: string; active: boolean };
+type Actor = { id: string; institutionId: string; email: string; name: string; role: string; active: boolean };
 
 @Injectable()
 export class GradingService {
   constructor(private readonly prisma: PrismaService) {}
   private async actor(userId: string, action: 'view' | 'create' | 'approve' = 'view'): Promise<Actor> {
-    const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { id: true, institutionId: true, role: true, active: true } });
+    const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { id: true, institutionId: true, email: true, name: true, role: true, active: true } });
     if (!user?.active) throw new UnauthorizedException();
     const saved = user.role === 'Institution Administrator' ? null : await this.prisma.institutionRolePermission.findUnique({ where: { institutionId_role_modulePath: { institutionId: user.institutionId, role: user.role, modulePath: '/grading' } }, select: { view: true, create: true, approve: true, export: true } });
     const permission = saved ?? defaultPermissions(user.role).find((item) => item.path === '/grading');
@@ -33,7 +33,66 @@ export class GradingService {
     const year = Number(new Intl.DateTimeFormat('en', { timeZone: institution?.timezone ?? 'Africa/Lagos', year: 'numeric' }).format(new Date()));
     const start = month >= (institution?.academicYearStartMonth ?? 9) ? year : year - 1;
     const defaults = defaultPermissions(actor.role).find((item) => item.path === '/grading');
-    return { schemes: schemes.map((item) => ({ ...item, criteria: item.criteria })), approvalPolicy: Array.isArray(policy?.roles) ? policy.roles : [], programmes: ['All programmes', ...programmes], sessions: [...new Set([`${start}/${start + 1}`, ...schemes.map((item) => item.academicSession)])].sort().reverse(), permissions: { canManage: actor.role === 'Institution Administrator' || (permission?.create ?? defaults?.create ?? false), canApprove: permission?.approve ?? defaults?.approve ?? false } };
+    const currentSession = `${start}/${start + 1}`;
+    const offeringSessions = await this.prisma.courseOffering.findMany({ where: { institutionId: actor.institutionId }, distinct: ['academicSession'], select: { academicSession: true } });
+    return { schemes: schemes.map((item) => ({ ...item, criteria: item.criteria })), approvalPolicy: Array.isArray(policy?.roles) ? policy.roles : [], programmes: ['All programmes', ...programmes], currentSession, sessions: [...new Set([currentSession, ...schemes.map((item) => item.academicSession), ...offeringSessions.map((item) => item.academicSession)])].sort().reverse(), permissions: { canManage: actor.role === 'Institution Administrator' || (permission?.create ?? defaults?.create ?? false), canApprove: permission?.approve ?? defaults?.approve ?? false } };
+  }
+
+  private async tutorProgrammeScope(actor: Actor): Promise<string[] | null> {
+    if (actor.role !== 'Class Tutor') return null;
+    const config = await this.prisma.institutionAcademicConfig.findUnique({ where: { institutionId: actor.institutionId }, select: { data: true } });
+    const data = config?.data && typeof config.data === 'object' && !Array.isArray(config.data) ? config.data as Record<string, unknown> : {};
+    const rows = Array.isArray(data.tutorAssignments) ? data.tutorAssignments : [];
+    const assignment = rows.find((item) => item && typeof item === 'object' && (item as Record<string, unknown>).tutorUserId === actor.id) as Record<string, unknown> | undefined;
+    return Array.isArray(assignment?.programmes) ? assignment.programmes.filter((value): value is string => typeof value === 'string') : [];
+  }
+
+  private validateSession(value: string) {
+    if (!/^\d{4}\/\d{4}$/.test(value) || Number(value.slice(5)) !== Number(value.slice(0, 4)) + 1) throw new BadRequestException('Choose a valid academic session.');
+    return value;
+  }
+
+  async courses(userId: string) {
+    const actor = await this.actor(userId);
+    const programmes = await this.tutorProgrammeScope(actor);
+    const where: Prisma.CourseOfferingWhereInput = {
+      institutionId: actor.institutionId,
+      registrations: { some: { status: 'APPROVED', ...(actor.role === 'Student' ? { student: { email: { equals: actor.email, mode: 'insensitive' } } } : {}) } },
+      ...(actor.role === 'Lecturer' ? { lecturer: { equals: actor.name, mode: 'insensitive' } } : {}),
+      ...(programmes ? { programme: { in: programmes } } : {}),
+    };
+    const offerings = await this.prisma.courseOffering.findMany({ where, orderBy: [{ academicSession: 'desc' }, { semester: 'asc' }, { programme: 'asc' }, { code: 'asc' }], select: { id: true, code: true, title: true, programme: true, level: true, academicSession: true, semester: true, credits: true, lecturer: true } });
+    if (actor.role !== 'Student') return offerings;
+    const available = await this.prisma.courseGradeRecord.findMany({ where: { institutionId: actor.institutionId, status: 'APPROVED', student: { email: { equals: actor.email, mode: 'insensitive' } } }, select: { offeringId: true } });
+    const releasedOfferingIds = new Set(available.map((record) => record.offeringId));
+    return offerings.filter((offering) => releasedOfferingIds.has(offering.id));
+  }
+
+  async transcripts(userId: string, query: Record<string, string>) {
+    const actor = await this.actor(userId);
+    const page = Number(query.page ?? 1); const pageSize = Number(query.pageSize ?? 50);
+    if (!Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 100) throw new BadRequestException('Page must be positive and page size must be between 1 and 100.');
+    const programmes = await this.tutorProgrammeScope(actor);
+    const offering: Prisma.CourseOfferingWhereInput = {
+      institutionId: actor.institutionId,
+      ...(query.academicSession ? { academicSession: this.validateSession(query.academicSession) } : {}),
+      ...(query.semester ? { semester: query.semester } : {}),
+      ...(actor.role === 'Lecturer' ? { lecturer: { equals: actor.name, mode: 'insensitive' } } : {}),
+      ...(programmes ? { programme: { in: programmes } } : {}),
+    };
+    if (query.semester && !['First semester', 'Second semester'].includes(query.semester)) throw new BadRequestException('Choose a valid semester.');
+    const where: Prisma.CourseGradeRecordWhereInput = {
+      institutionId: actor.institutionId,
+      offering,
+      ...(actor.role === 'Student' ? { student: { email: { equals: actor.email, mode: 'insensitive' } }, status: 'APPROVED' } : {}),
+      ...(query.status && actor.role !== 'Student' ? { status: query.status } : {}),
+    };
+    if (query.status && actor.role !== 'Student' && !['DRAFT', 'AWAITING_APPROVAL_SETUP', 'PENDING_APPROVAL', 'APPROVED'].includes(query.status)) throw new BadRequestException('Choose a valid result status.');
+    const [records, total] = await Promise.all([
+      this.prisma.courseGradeRecord.findMany({ where, include: { student: { select: { studentNumber: true, name: true, programme: true } }, offering: { select: { code: true, title: true, programme: true, level: true, academicSession: true, semester: true, credits: true } } }, orderBy: [{ offering: { academicSession: 'desc' } }, { student: { name: 'asc' } }], skip: (page - 1) * pageSize, take: pageSize }),
+      this.prisma.courseGradeRecord.count({ where }),
+    ]);
+    return { records: records.map((record) => ({ id: record.id, studentId: record.student.studentNumber, studentName: record.student.name, programme: record.student.programme, course: record.offering, scores: record.scores, status: record.status, updatedAt: record.updatedAt, updatedBy: record.updatedBy })), total, page, pageSize, totalPages: Math.ceil(total / pageSize) };
   }
   private normalizeInput(input: Record<string, unknown>) {
     const name = typeof input.name === 'string' ? input.name.trim() : '';
@@ -54,16 +113,18 @@ export class GradingService {
     if (normalized.filter((item) => item.category === 'attendance').length > 1) throw new BadRequestException('Use one attendance criterion per scheme.');
     return { name, academicSession, programme, criteria: normalized as Prisma.InputJsonValue };
   }
+  private async hasResults(institutionId: string, academicSession: string, programme: string) {
+    return (await this.prisma.courseGradeRecord.count({ where: { institutionId, offering: { academicSession, ...(programme === 'All programmes' ? {} : { programme }) } } })) > 0;
+  }
   async saveScheme(userId: string, input: Record<string, unknown>, id?: string) {
     const actor = await this.actor(userId, 'create'); const data = this.normalizeInput(input);
     const academic = await this.prisma.institutionAcademicConfig.findUnique({ where: { institutionId: actor.institutionId }, select: { data: true } });
     const config = academic?.data && typeof academic.data === 'object' && !Array.isArray(academic.data) ? academic.data as Record<string, unknown> : {};
     const programmes = Array.isArray(config.programmes) ? config.programmes.flatMap((item) => item && typeof item === 'object' && 'name' in item && typeof item.name === 'string' ? [item.name.trim()] : []) : [];
     if (data.programme !== 'All programmes' && !programmes.includes(data.programme)) throw new BadRequestException('Choose a programme from the institution academic structure.');
-    if (id) {
-      const exists = await this.prisma.gradingScheme.findFirst({ where: { id, institutionId: actor.institutionId } });
-      if (!exists) throw new NotFoundException('Grading scheme not found.');
-    }
+    const current = id ? await this.prisma.gradingScheme.findFirst({ where: { id, institutionId: actor.institutionId } }) : null;
+    if (id && !current) throw new NotFoundException('Grading scheme not found.');
+    if (await this.hasResults(actor.institutionId, data.academicSession, data.programme) || (current && await this.hasResults(actor.institutionId, current.academicSession, current.programme))) throw new ConflictException('This scheme scope already has recorded results. Keep its criteria unchanged for result integrity; create a new session scheme for future grading.');
     await this.prisma.$transaction(async (tx) => {
       if (id) await tx.gradingScheme.update({ where: { id }, data: { ...data, active: true } });
       else await tx.gradingScheme.create({ data: { institutionId: actor.institutionId, ...data } });
@@ -76,6 +137,7 @@ export class GradingService {
     if (typeof input.active !== 'boolean') throw new BadRequestException('Choose whether the grading scheme should be active.');
     const scheme = await this.prisma.gradingScheme.findFirst({ where: { id, institutionId: actor.institutionId } });
     if (!scheme) throw new NotFoundException('Grading scheme not found.');
+    if (scheme.active !== input.active && await this.hasResults(actor.institutionId, scheme.academicSession, scheme.programme)) throw new ConflictException('This scheme already has recorded results and cannot be switched without changing historical result weights.');
     await this.prisma.$transaction(async (tx) => {
       if (input.active) await tx.gradingScheme.updateMany({ where: { institutionId: actor.institutionId, academicSession: scheme.academicSession, programme: scheme.programme, active: true }, data: { active: false } });
       await tx.gradingScheme.update({ where: { id }, data: { active: input.active as boolean } });
@@ -84,6 +146,9 @@ export class GradingService {
   }
   async removeScheme(userId: string, id: string) {
     const actor = await this.actor(userId, 'create');
+    const scheme = await this.prisma.gradingScheme.findFirst({ where: { id, institutionId: actor.institutionId } });
+    if (!scheme) throw new NotFoundException('Grading scheme not found.');
+    if (await this.hasResults(actor.institutionId, scheme.academicSession, scheme.programme)) throw new ConflictException('This scheme has recorded results and cannot be deleted.');
     const result = await this.prisma.gradingScheme.deleteMany({ where: { id, institutionId: actor.institutionId } });
     if (!result.count) throw new NotFoundException('Grading scheme not found.');
     return { success: true };

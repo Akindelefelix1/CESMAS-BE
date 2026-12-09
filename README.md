@@ -84,6 +84,8 @@ Onboarding rejects disposable addresses in both the institution contact and admi
 - `POST /api/v1/grading/schemes`, `PATCH /api/v1/grading/schemes/:id`, `PATCH /api/v1/grading/schemes/:id/active`, and `DELETE /api/v1/grading/schemes/:id` manage validated grading schemes. Criteria must total 100%, and programme scope must match the institution academic structure.
 - `PUT /api/v1/grading/approval-policy` saves the ordered roles required to release results.
 - `GET /api/v1/grading/gradebook?offeringId=:id` returns approved course registrations and persisted marks. Student access is restricted to their own approved registrations; lecturers and class tutors are limited to their assigned courses or programmes.
+- `GET /api/v1/grading/courses` lists all eligible historical/current gradebook courses, including closed offerings, with student visibility limited to courses with released results.
+- `GET /api/v1/grading/transcripts` returns paginated persisted results, with optional `academicSession`, `semester`, and staff-only `status` filters. Student responses include only the signed-in student's fully approved results.
 - `PUT /api/v1/grading/gradebook/:studentNumber/:offeringId` saves marks against the active scheme for approved registrations.
 - `POST /api/v1/grading/gradebook/:studentNumber/:offeringId/approve` records the next configured approval stage. Students see results only after the final stage.
 
