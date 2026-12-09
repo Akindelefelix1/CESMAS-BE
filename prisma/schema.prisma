@@ -37,6 +37,8 @@ model Institution {
   academicConfig InstitutionAcademicConfig?
   rolePermissions InstitutionRolePermission[]
   customRoles InstitutionCustomRole[]
+  admissionCycles AdmissionCycle[]
+  admissionApplications AdmissionApplication[]
 
   @@map("institutions")
 }
@@ -47,6 +49,55 @@ model InstitutionAcademicConfig {
   data Json @default("{}")
   updatedAt DateTime @updatedAt @map("updated_at")
   @@map("institution_academic_config")
+}
+
+model AdmissionCycle {
+  id              String   @id @default(uuid()) @db.Uuid
+  institutionId   String   @db.Uuid @map("institution_id")
+  institution     Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  slug            String   @unique
+  title           String
+  academicSession String   @map("academic_session")
+  closingDate     DateTime @db.Date @map("closing_date")
+  status          String   @default("OPEN")
+  programmes      Json
+  studyModes      Json     @map("study_modes")
+  feeType         String   @map("fee_type")
+  feeAmount       Int      @default(0) @map("fee_amount")
+  currency        String   @default("NGN")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+  applications    AdmissionApplication[]
+
+  @@index([institutionId, status, closingDate])
+  @@map("admission_cycles")
+}
+
+model AdmissionApplication {
+  id              String   @id @default(uuid()) @db.Uuid
+  institutionId   String   @db.Uuid @map("institution_id")
+  institution     Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  cycleId         String   @db.Uuid @map("cycle_id")
+  cycle           AdmissionCycle @relation(fields: [cycleId], references: [id], onDelete: Restrict)
+  applicationNumber String @unique @map("application_number")
+  name            String
+  email           String
+  phone           String
+  programme       String
+  studyMode       String   @map("study_mode")
+  previousSchool  String   @map("previous_school")
+  qualification   String
+  status          String   @default("UNDER_REVIEW")
+  feeStatus       String   @default("NOT_REQUIRED") @map("fee_status")
+  feeAmount       Int      @default(0) @map("fee_amount")
+  currency        String   @default("NGN")
+  submittedAt     DateTime @default(now()) @map("submitted_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  @@unique([institutionId, cycleId, email])
+  @@index([institutionId, submittedAt])
+  @@index([institutionId, status])
+  @@map("admission_applications")
 }
 
 model InstitutionRolePermission {

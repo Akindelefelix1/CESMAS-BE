@@ -24,6 +24,18 @@ The basic health route checks that the API process is serving requests. The inte
 
 ## Current API surface
 
+### Admissions
+
+- `GET /api/v1/admissions` — returns the signed-in institution's application cycles, submitted applications, and configured academic programmes. Requires Admissions view permission.
+- `POST /api/v1/admissions/cycles` — creates a public application link from configured programmes, study modes, deadline, and fee settings. Requires create permission.
+- `PATCH /api/v1/admissions/cycles/:cycleId` — activates or closes an application link. Requires create permission.
+- `GET /api/v1/admissions/applications/:applicationNumber` — returns an application from the signed-in institution. Requires Admissions view permission.
+- `PATCH /api/v1/admissions/applications/:applicationNumber` — updates an application decision. Requires Admissions approve permission and refuses review while a configured fee is pending.
+- `GET /api/v1/admissions/public/cycles/:slug` — returns the public form configuration and whether the cycle is accepting applications.
+- `POST /api/v1/admissions/public/cycles/:slug/applications` — validates and persists an application submitted through a public link. Duplicate email submissions to the same cycle are rejected.
+
+Admission cycles and applications are stored in Postgres and isolated by institution. Paid cycles can record a fee as pending; a payment provider must be connected before applicants can pay and before those applications can proceed to review.
+
 - `GET /api/v1/health` — process health and timestamp.
 - `POST /api/v1/auth/institutions` — create a pending institution and send a verification code to the first administrator's email.
 - `POST /api/v1/auth/institutions/verify-email` — verify the administrator's code and activate the institution and account.
