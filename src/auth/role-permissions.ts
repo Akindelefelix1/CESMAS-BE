@@ -36,13 +36,13 @@ const createPaths: Partial<Record<InstitutionRole, string[]>> = {
   Registrar: ['/admissions', '/students', '/academics', '/teaching-staff', '/registration', '/attendance', '/examinations', '/results', '/grading', '/reports', '/administration'],
   Dean: ['/academics', '/teaching-staff', '/teaching', '/attendance', '/examinations', '/grading'],
   HOD: ['/academics', '/teaching-staff', '/teaching', '/attendance', '/examinations', '/grading'],
-  'Class Tutor': ['/teaching-staff', '/teaching', '/attendance'],
+  'Class Tutor': ['/teaching-staff', '/teaching', '/attendance', '/grading'], Lecturer: ['/grading'],
   'Course Adviser': ['/registration', '/teaching'], 'Finance Officer': ['/finance'], Bursar: ['/finance'],
   'HR Officer': ['/hr', '/communication'], Librarian: ['/library'], 'Research Officer': ['/research', '/library'], 'QA Officer': ['/quality', '/results'],
 };
 const approvePaths: Partial<Record<InstitutionRole, string[]>> = {
   'Institution Administrator': systemModules.map((item) => item.path), Registrar: ['/admissions', '/registration', '/attendance', '/examinations', '/results', '/grading', '/finance', '/administration'],
-  Dean: ['/registration', '/attendance', '/examinations', '/results', '/grading'], HOD: ['/registration', '/attendance', '/examinations', '/results', '/grading'], 'Course Adviser': ['/registration', '/teaching'], Bursar: ['/finance'], 'QA Officer': ['/quality', '/results'],
+  Dean: ['/registration', '/attendance', '/examinations', '/results', '/grading'], HOD: ['/registration', '/attendance', '/examinations', '/results', '/grading'], Lecturer: ['/grading'], 'Course Adviser': ['/registration', '/teaching'], Bursar: ['/finance'], 'QA Officer': ['/quality', '/results'],
 };
 const exportPaths: Partial<Record<InstitutionRole, string[]>> = {
   'Institution Administrator': systemModules.map((item) => item.path), Registrar: ['/admissions', '/students', '/academics', '/attendance', '/examinations', '/results', '/grading', '/finance', '/reports', '/administration'],

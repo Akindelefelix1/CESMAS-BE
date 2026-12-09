@@ -77,3 +77,14 @@ Course offerings and student selections are persisted in Postgres. Course offeri
 - `/api/docs` — interactive OpenAPI documentation.
 
 Onboarding rejects disposable addresses in both the institution contact and administrator email fields. The administrator's verification code is stored as a keyed hash, expires after 15 minutes, and is protected by attempt and resend limits. DTO validation rejects unknown properties, CORS is restricted to configured origins, and Helmet sets standard security headers. Authorization, broader API rate limiting, observability, and backup policies still need production configuration before handling institutional data.
+
+### Grading and results
+
+- `GET /api/v1/grading/dashboard` returns institution grading schemes, approval stages, programmes, sessions, and role permissions.
+- `POST /api/v1/grading/schemes`, `PATCH /api/v1/grading/schemes/:id`, `PATCH /api/v1/grading/schemes/:id/active`, and `DELETE /api/v1/grading/schemes/:id` manage validated grading schemes. Criteria must total 100%, and programme scope must match the institution academic structure.
+- `PUT /api/v1/grading/approval-policy` saves the ordered roles required to release results.
+- `GET /api/v1/grading/gradebook?offeringId=:id` returns approved course registrations and persisted marks. Student access is restricted to their own approved registrations; lecturers and class tutors are limited to their assigned courses or programmes.
+- `PUT /api/v1/grading/gradebook/:studentNumber/:offeringId` saves marks against the active scheme for approved registrations.
+- `POST /api/v1/grading/gradebook/:studentNumber/:offeringId/approve` records the next configured approval stage. Students see results only after the final stage.
+
+Grading schemes, approval policies, marks, and approvals are stored in Postgres. Apply the grading migration before deploying the API.

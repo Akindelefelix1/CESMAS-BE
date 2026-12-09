@@ -43,6 +43,9 @@ model Institution {
   students               Student[]
   courseOfferings        CourseOffering[]
   courseRegistrations    CourseRegistration[]
+  gradingSchemes         GradingScheme[]
+  resultApprovalPolicy   ResultApprovalPolicy?
+  courseGradeRecords     CourseGradeRecord[]
 
   @@map("institutions")
 }
@@ -187,6 +190,7 @@ model Student {
   createdAt                    DateTime             @default(now()) @map("created_at")
   updatedAt                    DateTime             @updatedAt @map("updated_at")
   courseRegistrations          CourseRegistration[]
+  courseGradeRecords           CourseGradeRecord[]
 
   @@unique([institutionId, studentNumber])
   @@unique([institutionId, email])
@@ -213,6 +217,7 @@ model CourseOffering {
   createdAt       DateTime             @default(now()) @map("created_at")
   updatedAt       DateTime             @updatedAt @map("updated_at")
   registrations   CourseRegistration[]
+  gradeRecords    CourseGradeRecord[]
 
   @@unique([institutionId, programme, level, academicSession, semester, code])
   @@index([institutionId, academicSession, semester, programme, level, isOpen])
@@ -236,6 +241,52 @@ model CourseRegistration {
   @@index([institutionId, offeringId, status])
   @@index([institutionId, studentId, submittedAt])
   @@map("course_registrations")
+}
+
+model GradingScheme {
+  id              String      @id @default(uuid()) @db.Uuid
+  institutionId   String      @map("institution_id") @db.Uuid
+  institution     Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  name            String
+  academicSession String      @map("academic_session")
+  programme       String
+  active          Boolean     @default(true)
+  criteria        Json
+  createdAt       DateTime    @default(now()) @map("created_at")
+  updatedAt       DateTime    @updatedAt @map("updated_at")
+
+  @@index([institutionId, academicSession, programme, active])
+  @@map("grading_schemes")
+}
+
+model ResultApprovalPolicy {
+  institutionId String      @id @map("institution_id") @db.Uuid
+  institution   Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  roles         Json
+  updatedAt     DateTime    @updatedAt @map("updated_at")
+
+  @@map("result_approval_policies")
+}
+
+model CourseGradeRecord {
+  id              String         @id @default(uuid()) @db.Uuid
+  institutionId   String         @map("institution_id") @db.Uuid
+  institution     Institution    @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  studentId       String         @map("student_id") @db.Uuid
+  student         Student        @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  offeringId      String         @map("offering_id") @db.Uuid
+  offering        CourseOffering @relation(fields: [offeringId], references: [id], onDelete: Cascade)
+  scores          Json
+  status          String         @default("DRAFT")
+  approvalPolicy  Json           @map("approval_policy")
+  approvals       Json
+  updatedBy       String         @map("updated_by")
+  createdAt       DateTime       @default(now()) @map("created_at")
+  updatedAt       DateTime       @updatedAt @map("updated_at")
+
+  @@unique([studentId, offeringId])
+  @@index([institutionId, offeringId, status])
+  @@map("course_grade_records")
 }
 
 model InstitutionRolePermission {
