@@ -53,11 +53,21 @@ Admission cycles and applications are stored in Postgres and isolated by institu
 
 - `GET /api/v1/students` — returns a tenant-scoped, searchable, filtered, paginated student directory, summary counts, programmes, and effective UI capabilities. Requires Students view permission.
 - `GET /api/v1/students/:studentNumber` — returns a saved student profile; Class Tutors are limited to their assigned programmes.
+
 - `POST /api/v1/students` — creates a student with required name, unique institutional email, configured programme, and academic level. Requires create permission.
 - `PATCH /api/v1/students/:studentNumber` — updates validated profile fields. Requires create permission.
 - `DELETE /api/v1/students/:studentNumber` and `DELETE /api/v1/students` — remove one record or up to 100 selected records within the signed-in institution. Bulk deletion is transactional.
 
 Accepting an admission application creates a pending-clearance student record with the applicant's verified email, phone, programme, and entry session. Existing student records with that institutional email are reused. The course-registration migration also backfills previously accepted applications that do not yet have a student record.
+
+### Announcements
+
+- `GET /api/v1/announcements/options` — returns available audiences, academic departments, channel availability, and the current user's create permission.
+- `GET /api/v1/announcements` — returns institution announcements for authorized publishers and in-app announcements addressed to the signed-in recipient.
+- `POST /api/v1/announcements` — persists an announcement, snapshots its recipients, delivers in-app notices, and sends email using the configured Zoho Mail service. Email channel options are hidden when mail delivery is not configured.
+- `POST /api/v1/announcements/:id/retry-failed` — retries failed email recipients for a tenant-scoped announcement.
+
+Announcement records and recipient delivery states are stored in Postgres. Audience resolution is institution-scoped; department notices resolve through the configured academic department/programme structure.
 
 ### Course registration
 

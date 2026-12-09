@@ -46,6 +46,7 @@ model Institution {
   gradingSchemes         GradingScheme[]
   resultApprovalPolicy   ResultApprovalPolicy?
   courseGradeRecords     CourseGradeRecord[]
+  announcements          Announcement[]
 
   @@map("institutions")
 }
@@ -269,20 +270,20 @@ model ResultApprovalPolicy {
 }
 
 model CourseGradeRecord {
-  id              String         @id @default(uuid()) @db.Uuid
-  institutionId   String         @map("institution_id") @db.Uuid
-  institution     Institution    @relation(fields: [institutionId], references: [id], onDelete: Cascade)
-  studentId       String         @map("student_id") @db.Uuid
-  student         Student        @relation(fields: [studentId], references: [id], onDelete: Cascade)
-  offeringId      String         @map("offering_id") @db.Uuid
-  offering        CourseOffering @relation(fields: [offeringId], references: [id], onDelete: Cascade)
-  scores          Json
-  status          String         @default("DRAFT")
-  approvalPolicy  Json           @map("approval_policy")
-  approvals       Json
-  updatedBy       String         @map("updated_by")
-  createdAt       DateTime       @default(now()) @map("created_at")
-  updatedAt       DateTime       @updatedAt @map("updated_at")
+  id             String         @id @default(uuid()) @db.Uuid
+  institutionId  String         @map("institution_id") @db.Uuid
+  institution    Institution    @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  studentId      String         @map("student_id") @db.Uuid
+  student        Student        @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  offeringId     String         @map("offering_id") @db.Uuid
+  offering       CourseOffering @relation(fields: [offeringId], references: [id], onDelete: Cascade)
+  scores         Json
+  status         String         @default("DRAFT")
+  approvalPolicy Json           @map("approval_policy")
+  approvals      Json
+  updatedBy      String         @map("updated_by")
+  createdAt      DateTime       @default(now()) @map("created_at")
+  updatedAt      DateTime       @updatedAt @map("updated_at")
 
   @@unique([studentId, offeringId])
   @@index([institutionId, offeringId, status])
@@ -338,6 +339,45 @@ model User {
   @@index([institutionId])
   @@index([email])
   @@map("users")
+}
+
+model Announcement {
+  id            String                  @id @default(uuid()) @db.Uuid
+  institutionId String                  @map("institution_id") @db.Uuid
+  institution   Institution             @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  createdById   String                  @map("created_by_id") @db.Uuid
+  createdByName String                  @map("created_by_name")
+  subject       String
+  body          String                  @db.Text
+  audience      String
+  department    String?
+  channel       String
+  status        String                  @default("SENDING")
+  sentAt        DateTime?               @map("sent_at")
+  createdAt     DateTime                @default(now()) @map("created_at")
+  updatedAt     DateTime                @updatedAt @map("updated_at")
+  recipients    AnnouncementRecipient[]
+
+  @@index([institutionId, createdAt])
+  @@index([institutionId, createdById])
+  @@map("announcements")
+}
+
+model AnnouncementRecipient {
+  id             String       @id @default(uuid()) @db.Uuid
+  announcementId String       @map("announcement_id") @db.Uuid
+  announcement   Announcement @relation(fields: [announcementId], references: [id], onDelete: Cascade)
+  email          String
+  channel        String
+  status         String       @default("PENDING")
+  failureReason  String?      @map("failure_reason")
+  deliveredAt    DateTime?    @map("delivered_at")
+  createdAt      DateTime     @default(now()) @map("created_at")
+
+  @@unique([announcementId, email, channel])
+  @@index([email, channel, status])
+  @@index([announcementId, channel, status])
+  @@map("announcement_recipients")
 }
 
 model InstitutionEmailVerification {

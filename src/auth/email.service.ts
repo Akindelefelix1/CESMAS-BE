@@ -15,6 +15,27 @@ export class EmailService {
 
   constructor(private readonly config: ConfigService) {}
 
+  isConfigured(): boolean {
+    const hasSender = Boolean(this.config.get<string>('ZOHO_MAIL_API_URL')?.trim() && this.config.get<string>('ZOHO_MAIL_FROM')?.trim() && this.config.get<string>('ZOHO_MAIL_FROM_NAME')?.trim());
+    return hasSender && Boolean(this.config.get<string>('ZOHO_MAIL_API_TOKEN')?.trim() || this.hasRefreshConfig());
+  }
+
+  async sendAnnouncement(email: string, institutionName: string, subject: string, body: string): Promise<void> {
+    const apiUrl = this.config.get<string>('ZOHO_MAIL_API_URL')?.trim();
+    const from = this.config.get<string>('ZOHO_MAIL_FROM')?.trim();
+    const fromName = this.config.get<string>('ZOHO_MAIL_FROM_NAME')?.trim();
+    if (!apiUrl || !from || !fromName) throw new ServiceUnavailableException('Institution email delivery is not configured. Choose in-app notification or contact the system administrator.');
+    const safeSubject = subject.replace(/[\r\n]/g, ' ').trim();
+    const content = this.escapeHtml(body).replace(/\n/g, '<br/>');
+    const payload = { fromAddress: from, toAddress: email, subject: `${safeSubject} · ${institutionName.replace(/[\r\n]/g, ' ')}`, content: `<p>${content}</p><p><small>Sent by ${this.escapeHtml(institutionName)}</small></p>`, mailFormat: 'html', askReceipt: 'no' };
+    let response = await this.send(apiUrl, await this.getAccessToken(), payload);
+    if (response.status === 401 && this.hasRefreshConfig()) response = await this.send(apiUrl, await this.refreshAccessToken(), payload);
+    if (!response.ok) {
+      this.logger.error(`Zoho Mail API returned HTTP ${response.status} while sending an announcement`);
+      throw new ServiceUnavailableException('The announcement email could not be sent. Check the institution email settings and retry failed deliveries.');
+    }
+  }
+
   async sendInstitutionVerificationCode(email: string, institutionName: string, code: string): Promise<void> {
     const apiUrl = this.config.get<string>('ZOHO_MAIL_API_URL')?.trim();
     const from = this.config.get<string>('ZOHO_MAIL_FROM')?.trim();

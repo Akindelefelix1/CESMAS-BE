@@ -13,6 +13,7 @@ export class AdmissionsController {
 
   @UseGuards(JwtAuthGuard) @Get() dashboard(@Req() request: AuthenticatedRequest) { return this.admissions.dashboard(request.authUser.sub); }
   @UseGuards(JwtAuthGuard) @Get('pending-count') pendingCount(@Req() request: AuthenticatedRequest) { return this.admissions.pendingReviewCount(request.authUser.sub); }
+  @UseGuards(JwtAuthGuard) @Get('search') search(@Req() request: AuthenticatedRequest, @Query('q') query: string) { return this.admissions.searchApplications(request.authUser.sub, query ?? ''); }
   @UseGuards(JwtAuthGuard) @Post('cycles') createCycle(@Req() request: AuthenticatedRequest, @Body() body: Record<string, unknown>) { return this.admissions.createCycle(request.authUser.sub, body); }
   @UseGuards(JwtAuthGuard) @Patch('cycles/:cycleId') updateCycle(@Req() request: AuthenticatedRequest, @Param('cycleId') cycleId: string, @Body() body: Record<string, unknown>) { return this.admissions.updateCycle(request.authUser.sub, cycleId, body); }
   @UseGuards(JwtAuthGuard) @Get('applications/:applicationNumber') application(@Req() request: AuthenticatedRequest, @Param('applicationNumber') applicationNumber: string) { return this.admissions.application(request.authUser.sub, applicationNumber); }

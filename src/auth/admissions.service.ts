@@ -198,6 +198,22 @@ export class AdmissionsService {
     return { count };
   }
 
+  async searchApplications(userId: string, query: string) {
+    const actor = await this.actor(userId, 'view');
+    const search = query.trim().slice(0, 100);
+    if (search.length < 2) return { applications: [] };
+    const rows = await this.prisma.admissionApplication.findMany({
+      where: { institutionId: actor.institutionId, OR: [
+        { applicationNumber: { contains: search, mode: 'insensitive' } },
+        { name: { contains: search, mode: 'insensitive' } },
+        { email: { contains: search, mode: 'insensitive' } },
+        { programme: { contains: search, mode: 'insensitive' } },
+      ] },
+      include: { cycle: true }, orderBy: { submittedAt: 'desc' }, take: 6,
+    });
+    return { applications: rows.map((row) => this.normalizeApplication(row)) };
+  }
+
   async createCycle(userId: string, input: Record<string, unknown>) {
     const actor = await this.actor(userId, 'create');
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new BadRequestException('Provide a valid application cycle.');
