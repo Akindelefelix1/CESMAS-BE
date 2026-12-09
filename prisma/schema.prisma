@@ -39,6 +39,7 @@ model Institution {
   customRoles InstitutionCustomRole[]
   admissionCycles AdmissionCycle[]
   admissionApplications AdmissionApplication[]
+  students Student[]
 
   @@map("institutions")
 }
@@ -98,6 +99,40 @@ model AdmissionApplication {
   @@index([institutionId, submittedAt])
   @@index([institutionId, status])
   @@map("admission_applications")
+}
+
+model Student {
+  id                         String   @id @default(uuid()) @db.Uuid
+  institutionId              String   @db.Uuid @map("institution_id")
+  institution                Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  studentNumber              String   @map("student_number")
+  name                       String
+  email                      String
+  phone                      String?
+  programme                  String
+  level                      String
+  status                     String   @default("ACTIVE")
+  outstandingBalance         Decimal  @default(0) @db.Decimal(14, 2) @map("outstanding_balance")
+  dateOfBirth                DateTime? @db.Date @map("date_of_birth")
+  gender                     String?
+  faculty                    String?
+  entrySession               String?  @map("entry_session")
+  gpa                        Decimal? @db.Decimal(4, 2)
+  completedCredits           Int?     @map("completed_credits")
+  adviser                    String?
+  adviserEmail               String?  @map("adviser_email")
+  emergencyContactName       String?  @map("emergency_contact_name")
+  emergencyContactRelationship String? @map("emergency_contact_relationship")
+  emergencyContactPhone      String?  @map("emergency_contact_phone")
+  residence                  String?
+  createdAt                  DateTime @default(now()) @map("created_at")
+  updatedAt                  DateTime @updatedAt @map("updated_at")
+
+  @@unique([institutionId, studentNumber])
+  @@unique([institutionId, email])
+  @@index([institutionId, status, name])
+  @@index([institutionId, programme, level])
+  @@map("students")
 }
 
 model InstitutionRolePermission {
