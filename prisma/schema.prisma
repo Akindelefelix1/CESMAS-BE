@@ -40,6 +40,8 @@ model Institution {
   admissionCycles        AdmissionCycle[]
   admissionApplications  AdmissionApplication[]
   admissionPayments      AdmissionPayment[]
+  financeInvoices        FinanceInvoice[]
+  financeTransactions    FinanceTransaction[]
   students               Student[]
   courseOfferings        CourseOffering[]
   courseRegistrations    CourseRegistration[]
@@ -159,6 +161,7 @@ model AdmissionPayment {
   status                String               @default("PENDING")
   createdAt             DateTime             @default(now()) @map("created_at")
   updatedAt             DateTime             @updatedAt @map("updated_at")
+  financeTransaction    FinanceTransaction?
 
   @@unique([applicationId])
   @@index([institutionId, applicationId, status])
@@ -192,6 +195,8 @@ model Student {
   createdAt                    DateTime             @default(now()) @map("created_at")
   updatedAt                    DateTime             @updatedAt @map("updated_at")
   courseRegistrations          CourseRegistration[]
+  financeInvoices              FinanceInvoice[]
+  financeTransactions          FinanceTransaction[]
   courseGradeRecords           CourseGradeRecord[]
 
   @@unique([institutionId, studentNumber])
@@ -199,6 +204,64 @@ model Student {
   @@index([institutionId, status, name])
   @@index([institutionId, programme, level])
   @@map("students")
+}
+
+model FinanceInvoice {
+  id              String               @id @default(uuid()) @db.Uuid
+  institutionId   String               @map("institution_id") @db.Uuid
+  institution     Institution          @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  studentId       String               @map("student_id") @db.Uuid
+  student         Student              @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  invoiceNumber   String               @map("invoice_number")
+  purpose         String
+  description     String
+  amount          Decimal              @db.Decimal(14, 2)
+  paidAmount      Decimal              @default(0) @map("paid_amount") @db.Decimal(14, 2)
+  currency        String               @default("NGN")
+  academicSession String?              @map("academic_session")
+  dueDate         DateTime?            @map("due_date") @db.Date
+  status          String               @default("OPEN")
+  createdById     String               @map("created_by_id") @db.Uuid
+  createdAt       DateTime             @default(now()) @map("created_at")
+  updatedAt       DateTime             @updatedAt @map("updated_at")
+  transactions    FinanceTransaction[]
+
+  @@unique([institutionId, invoiceNumber])
+  @@index([institutionId, studentId, status])
+  @@map("finance_invoices")
+}
+
+model FinanceTransaction {
+  id                    String            @id @default(uuid()) @db.Uuid
+  institutionId         String            @map("institution_id") @db.Uuid
+  institution           Institution       @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  studentId             String?           @map("student_id") @db.Uuid
+  student               Student?          @relation(fields: [studentId], references: [id], onDelete: SetNull)
+  invoiceId             String?           @map("invoice_id") @db.Uuid
+  invoice               FinanceInvoice?   @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
+  admissionPaymentId    String?           @unique @map("admission_payment_id") @db.Uuid
+  admissionPayment      AdmissionPayment? @relation(fields: [admissionPaymentId], references: [id], onDelete: SetNull)
+  transactionReference  String            @unique @map("transaction_reference")
+  receiptNumber         String?           @unique @map("receipt_number")
+  providerTransactionId String?           @unique @map("provider_transaction_id")
+  provider              String
+  method                String
+  purpose               String
+  amount                Decimal           @db.Decimal(14, 2)
+  currency              String
+  status                String            @default("SUCCESSFUL")
+  academicSession       String?           @map("academic_session")
+  receivedAt            DateTime?         @map("received_at")
+  capturedById          String?           @map("captured_by_id") @db.Uuid
+  notes                 String?
+  receiptData           Json?             @map("receipt_data")
+  createdAt             DateTime          @default(now()) @map("created_at")
+  updatedAt             DateTime          @updatedAt @map("updated_at")
+
+  @@index([institutionId, createdAt])
+  @@index([institutionId, studentId, status])
+  @@index([institutionId, invoiceId])
+  @@map("finance_transactions")
 }
 
 model CourseOffering {
@@ -343,23 +406,23 @@ model User {
 }
 
 model Announcement {
-  id            String                  @id @default(uuid()) @db.Uuid
-  institutionId String                  @map("institution_id") @db.Uuid
-  institution   Institution             @relation(fields: [institutionId], references: [id], onDelete: Cascade)
-  createdById   String                  @map("created_by_id") @db.Uuid
-  createdByName String                  @map("created_by_name")
-  subject       String
-  body          String                  @db.Text
-  audience      String
-  department    String?
-  channel       String
-  status        String                  @default("SENDING")
-  sentAt        DateTime?               @map("sent_at")
-  createdAt     DateTime                @default(now()) @map("created_at")
-  updatedAt     DateTime                @updatedAt @map("updated_at")
-  recipients    AnnouncementRecipient[]
+  id              String                  @id @default(uuid()) @db.Uuid
+  institutionId   String                  @map("institution_id") @db.Uuid
+  institution     Institution             @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  createdById     String                  @map("created_by_id") @db.Uuid
+  createdByName   String                  @map("created_by_name")
+  subject         String
+  body            String                  @db.Text
+  audience        String
+  department      String?
+  channel         String
+  status          String                  @default("SENDING")
+  sentAt          DateTime?               @map("sent_at")
+  createdAt       DateTime                @default(now()) @map("created_at")
+  updatedAt       DateTime                @updatedAt @map("updated_at")
+  recipients      AnnouncementRecipient[]
   calendarEventId String?                 @unique @map("calendar_event_id") @db.Uuid
-  calendarEvent CalendarEvent?            @relation(fields: [calendarEventId], references: [id], onDelete: Cascade)
+  calendarEvent   CalendarEvent?          @relation(fields: [calendarEventId], references: [id], onDelete: Cascade)
 
   @@index([institutionId, createdAt])
   @@index([institutionId, createdById])
@@ -367,36 +430,36 @@ model Announcement {
 }
 
 model CalendarEvent {
-  id                  String        @id @default(uuid()) @db.Uuid
-  institutionId       String        @map("institution_id") @db.Uuid
-  institution         Institution   @relation(fields: [institutionId], references: [id], onDelete: Cascade)
-  title               String
-  category            String
-  scopeType           String        @map("scope_type")
-  scopeName           String        @map("scope_name")
-  academicSession     String        @map("academic_session")
-  cohort              String        @default("")
-  startDate           DateTime      @map("start_date") @db.Date
-  endDate             DateTime      @map("end_date") @db.Date
-  startTime           String        @default("") @map("start_time")
-  endTime             String        @default("") @map("end_time")
-  allDay              Boolean       @default(false) @map("all_day")
-  location            String        @default("")
-  description         String        @default("") @db.Text
-  status              String        @default("Draft")
-  eventType           String        @default("Event") @map("event_type")
-  courseCode          String?       @map("course_code")
-  createdById         String        @map("created_by_id") @db.Uuid
-  createdBy           String        @map("created_by")
-  approvalStatus      String        @default("Not required") @map("approval_status")
-  reviewedById        String?       @map("reviewed_by_id") @db.Uuid
-  reviewedBy          String?       @map("reviewed_by")
-  reviewNote          String?       @map("review_note") @db.Text
-  notifyOnPublish     Boolean       @default(true) @map("notify_on_publish")
-  notificationSentAt  DateTime?     @map("notification_sent_at")
-  createdAt           DateTime      @default(now()) @map("created_at")
-  updatedAt           DateTime      @updatedAt @map("updated_at")
-  announcement        Announcement?
+  id                 String        @id @default(uuid()) @db.Uuid
+  institutionId      String        @map("institution_id") @db.Uuid
+  institution        Institution   @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  title              String
+  category           String
+  scopeType          String        @map("scope_type")
+  scopeName          String        @map("scope_name")
+  academicSession    String        @map("academic_session")
+  cohort             String        @default("")
+  startDate          DateTime      @map("start_date") @db.Date
+  endDate            DateTime      @map("end_date") @db.Date
+  startTime          String        @default("") @map("start_time")
+  endTime            String        @default("") @map("end_time")
+  allDay             Boolean       @default(false) @map("all_day")
+  location           String        @default("")
+  description        String        @default("") @db.Text
+  status             String        @default("Draft")
+  eventType          String        @default("Event") @map("event_type")
+  courseCode         String?       @map("course_code")
+  createdById        String        @map("created_by_id") @db.Uuid
+  createdBy          String        @map("created_by")
+  approvalStatus     String        @default("Not required") @map("approval_status")
+  reviewedById       String?       @map("reviewed_by_id") @db.Uuid
+  reviewedBy         String?       @map("reviewed_by")
+  reviewNote         String?       @map("review_note") @db.Text
+  notifyOnPublish    Boolean       @default(true) @map("notify_on_publish")
+  notificationSentAt DateTime?     @map("notification_sent_at")
+  createdAt          DateTime      @default(now()) @map("created_at")
+  updatedAt          DateTime      @updatedAt @map("updated_at")
+  announcement       Announcement?
 
   @@index([institutionId, startDate, endDate, status])
   @@index([institutionId, eventType, status, createdById])

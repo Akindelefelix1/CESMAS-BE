@@ -275,17 +275,17 @@ export class AdmissionsService {
       if (current.feeStatus === 'PENDING' && status !== 'PAYMENT_REQUIRED') throw new ConflictException('The application fee must be paid before admissions review.');
       const application = await tx.admissionApplication.update({ where: { id: current.id }, data: { status }, include: { cycle: true } });
       if (status === 'ACCEPTED') {
-        const existingStudent = await tx.student.findFirst({ where: { institutionId: actor.institutionId, email: { equals: current.email, mode: 'insensitive' } }, select: { id: true } });
-        if (!existingStudent) {
-          const academicYear = new Intl.DateTimeFormat('en', { timeZone: 'Africa/Lagos', year: 'numeric' }).format(new Date());
-          const studentNumber = `CES/${academicYear}/${randomBytes(10).toString('hex').toUpperCase()}`;
-          const email = current.email.trim().toLowerCase();
-          await tx.student.upsert({
-            where: { institutionId_email: { institutionId: actor.institutionId, email } },
-            create: { institutionId: actor.institutionId, studentNumber, name: current.name, email, phone: current.phone, programme: current.programme, level: '100 Level', status: 'PENDING', entrySession: current.cycle.academicSession },
-            update: {},
-          });
-        }
+        const academicYear = new Intl.DateTimeFormat('en', { timeZone: 'Africa/Lagos', year: 'numeric' }).format(new Date());
+        const studentNumber = `CES/${academicYear}/${randomBytes(10).toString('hex').toUpperCase()}`;
+        const email = current.email.trim().toLowerCase();
+        const existingStudent = await tx.student.findFirst({ where: { institutionId: actor.institutionId, email: { equals: email, mode: 'insensitive' } }, select: { id: true } });
+        const student = existingStudent ?? await tx.student.upsert({
+          where: { institutionId_email: { institutionId: actor.institutionId, email } },
+          create: { institutionId: actor.institutionId, studentNumber, name: current.name, email, phone: current.phone, programme: current.programme, level: '100 Level', status: 'PENDING', entrySession: current.cycle.academicSession },
+          update: {},
+          select: { id: true },
+        });
+        await tx.financeTransaction.updateMany({ where: { institutionId: actor.institutionId, studentId: null, admissionPayment: { applicationId: current.id } }, data: { studentId: student.id } });
       }
       return application;
     });
@@ -378,7 +378,10 @@ export class AdmissionsService {
       throw new ServiceUnavailableException('Flutterwave could not create a secure checkout session. Please try again later.');
     }
     try {
-      await this.prisma.admissionPayment.create({ data: { institutionId: application.institutionId, applicationId: application.id, transactionReference, checkoutUrl: result.data.link, amount: application.feeAmount, currency: application.currency, status: 'PENDING' } });
+      await this.prisma.$transaction(async (tx) => {
+        const payment = await tx.admissionPayment.create({ data: { institutionId: application.institutionId, applicationId: application.id, transactionReference, checkoutUrl: result.data!.link!, amount: application.feeAmount, currency: application.currency, status: 'PENDING' } });
+        await tx.financeTransaction.create({ data: { institutionId: application.institutionId, admissionPaymentId: payment.id, transactionReference, provider: 'FLUTTERWAVE', method: 'FLUTTERWAVE', purpose: `Application fee · ${application.applicationNumber}`, amount: application.feeAmount, currency: application.currency, status: 'PENDING', academicSession: application.cycle.academicSession } });
+      });
     } catch (error) {
       if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002') {
         const racedPayment = await this.prisma.admissionPayment.findUnique({ where: { applicationId: application.id } });
@@ -390,7 +393,7 @@ export class AdmissionsService {
   }
 
   private async verifyAndApplyPayment(transactionReference: string, transactionId: string) {
-    const payment = await this.prisma.admissionPayment.findUnique({ where: { transactionReference }, include: { application: true } });
+    const payment = await this.prisma.admissionPayment.findUnique({ where: { transactionReference }, include: { application: { include: { cycle: true } } } });
     if (!payment) throw new NotFoundException('Payment reference not found.');
     if (payment.status === 'PAID') {
       if (payment.providerTransactionId !== transactionId) throw new ConflictException('This application fee was confirmed with a different transaction.');
@@ -414,6 +417,24 @@ export class AdmissionsService {
       if (currentPayment?.status === 'PAID') return;
       await tx.admissionPayment.update({ where: { id: payment.id }, data: { status: 'PAID', providerTransactionId: transactionId } });
       await tx.admissionApplication.update({ where: { id: payment.applicationId }, data: { feeStatus: 'PAID', status: payment.application.status === 'PAYMENT_REQUIRED' ? 'UNDER_REVIEW' : payment.application.status } });
+      const institution = await tx.institution.findUnique({ where: { id: payment.institutionId }, select: { name: true, legalName: true, registrationNumber: true, contactEmail: true, phone: true, website: true, addressLine1: true, addressLine2: true, city: true, state: true, country: true, timezone: true } });
+      const receiptNumber = `RCP-${new Date().toISOString().slice(0, 10).replaceAll('-', '')}-${randomBytes(5).toString('hex').toUpperCase()}`;
+      const receivedAt = new Date();
+      const amount = Number(payment.amount);
+      const receiptData = {
+        schemaVersion: 1, receiptNumber, transactionReference: payment.transactionReference, status: 'SUCCESSFUL',
+        issuedAt: receivedAt.toISOString(), receivedAt: receivedAt.toISOString(), timezone: institution?.timezone ?? 'Africa/Lagos',
+        institution: { name: institution?.legalName || institution?.name || 'Institution', legalName: institution?.legalName ?? null, registrationNumber: institution?.registrationNumber ?? null, email: institution?.contactEmail ?? null, phone: institution?.phone ?? null, website: institution?.website ?? null, address: [institution?.addressLine1, institution?.addressLine2, institution?.city, institution?.state, institution?.country].filter(Boolean).join(', ') },
+        payer: { name: payment.application.name, email: payment.application.email, phone: payment.application.phone, applicationNumber: payment.application.applicationNumber, programme: payment.application.programme },
+        payment: { description: `Application fee · ${payment.application.cycle.title}`, amount, currency: payment.currency, method: 'FLUTTERWAVE', provider: 'FLUTTERWAVE', providerReference: payment.transactionReference, providerTransactionId: transactionId, academicSession: payment.application.cycle.academicSession, notes: null },
+        invoice: null, totals: { subtotal: amount, discount: 0, tax: 0, fees: 0, total: amount, amountReceived: amount, balanceDueAfterPayment: 0 }, capturedBy: 'Flutterwave',
+      };
+      const financeRecord = await tx.financeTransaction.findUnique({ where: { admissionPaymentId: payment.id }, select: { id: true } });
+      if (financeRecord) {
+        await tx.financeTransaction.update({ where: { id: financeRecord.id }, data: { receiptNumber, providerTransactionId: transactionId, status: 'SUCCESSFUL', receivedAt, receiptData } });
+      } else {
+        await tx.financeTransaction.create({ data: { institutionId: payment.institutionId, admissionPaymentId: payment.id, transactionReference: payment.transactionReference, receiptNumber, providerTransactionId: transactionId, provider: 'FLUTTERWAVE', method: 'FLUTTERWAVE', purpose: `Application fee · ${payment.application.applicationNumber}`, amount, currency: payment.currency, status: 'SUCCESSFUL', academicSession: payment.application.cycle.academicSession, receivedAt, receiptData } });
+      }
     });
     return this.publicApplicationPaymentStatus(payment.application.applicationNumber);
   }

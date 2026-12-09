@@ -29,7 +29,7 @@ const visiblePaths: Partial<Record<InstitutionRole, string[]>> = {
   'HR Officer': ['/', '/calendar', '/hr', '/reports', '/communication'], Librarian: ['/', '/calendar', '/library', '/teaching', '/communication'],
   'Research Officer': ['/', '/calendar', '/research', '/library', '/reports', '/communication'], 'QA Officer': ['/', '/calendar', '/quality', '/academics', '/results', '/reports', '/communication'],
   Applicant: ['/', '/calendar', '/my-application'], Student: ['/', '/calendar', '/my-application', '/academics', '/registration', '/teaching', '/attendance', '/examinations', '/grading', '/results', '/deferments', '/counselling', '/communication'],
-  'Parent / Sponsor': ['/', '/calendar', '/finance', '/results', '/communication'], Alumnus: ['/', '/calendar', '/results', '/library', '/communication'],
+  'Parent / Sponsor': ['/', '/calendar', '/results', '/communication'], Alumnus: ['/', '/calendar', '/results', '/library', '/communication'],
 };
 const createPaths: Partial<Record<InstitutionRole, string[]>> = {
   'Institution Administrator': systemModules.map((item) => item.path),
