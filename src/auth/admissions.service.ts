@@ -38,7 +38,9 @@ export class AdmissionsService {
     return `${value('year')}-${value('month')}-${value('day')}`;
   }
   private normalizeCycle(cycle: any) {
-    return { id: cycle.id, slug: cycle.slug, title: cycle.title, academicSession: cycle.academicSession, closingDate: this.dateOnly(cycle.closingDate), status: cycle.status === 'OPEN' ? 'Open' : 'Closed', programmes: cycle.programmes, studyModes: cycle.studyModes, feeType: cycle.feeType, feeAmount: cycle.feeAmount, currency: cycle.currency };
+    const configuredRequiredFields = Array.isArray(cycle.requiredFields) ? cycle.requiredFields : ['previousSchool', 'qualification'];
+    const requiredFields = configuredRequiredFields.filter((field: unknown): field is string => field === 'previousSchool' || field === 'qualification');
+    return { id: cycle.id, slug: cycle.slug, title: cycle.title, academicSession: cycle.academicSession, closingDate: this.dateOnly(cycle.closingDate), status: cycle.status === 'OPEN' ? 'Open' : 'Closed', programmes: cycle.programmes, studyModes: cycle.studyModes, requiredFields, feeType: cycle.feeType, feeAmount: cycle.feeAmount, currency: cycle.currency };
   }
   private normalizeApplication(application: any) {
     return { id: application.applicationNumber, name: application.name, email: application.email, phone: application.phone, programme: application.programme, studyMode: application.studyMode, previousSchool: application.previousSchool, qualification: application.qualification, submitted: new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Africa/Lagos' }).format(application.submittedAt), status: ({ PAYMENT_REQUIRED: 'Payment required', UNDER_REVIEW: 'Under review', OFFER_ISSUED: 'Offer issued', ACCEPTED: 'Accepted', DOCUMENTS_NEEDED: 'Documents needed', DECLINED: 'Declined' } as Record<string, string>)[application.status] ?? 'Under review', feeStatus: ({ NOT_REQUIRED: 'Not required', PENDING: 'Pending', PAID: 'Paid' } as Record<string, string>)[application.feeStatus] ?? 'Not required', feeAmount: application.feeAmount, currency: application.currency, cycleId: application.cycleId, cycleTitle: application.cycle.title, academicSession: application.cycle.academicSession };
@@ -64,6 +66,9 @@ export class AdmissionsService {
     const closingDate = typeof input.closingDate === 'string' ? input.closingDate : '';
     const programmes = Array.isArray(input.programmes) ? [...new Set(input.programmes.filter((item): item is string => typeof item === 'string').map((item) => item.trim()).filter(Boolean))] : [];
     const modes = Array.isArray(input.studyModes) ? [...new Set(input.studyModes)] : [];
+    const rawRequiredFields = input.requiredFields === undefined ? [] : input.requiredFields;
+    if (!Array.isArray(rawRequiredFields) || rawRequiredFields.some((field) => field !== 'previousSchool' && field !== 'qualification')) throw new BadRequestException('Choose valid required applicant fields.');
+    const requiredFields = [...new Set(rawRequiredFields)];
     const feeType = input.feeType;
     const feeAmount = input.feeAmount;
     if (title.length < 4 || title.length > 120) throw new BadRequestException('Application name must be 4 to 120 characters.');
@@ -85,7 +90,7 @@ export class AdmissionsService {
     if (feeType === 'Free' && feeAmount !== 0) throw new BadRequestException('Free applications must have a zero fee.');
     const base = `${academicSession.replace('/', '-')}-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48)}`;
     const slug = `${base}-${randomBytes(16).toString('hex')}`;
-    const cycle = await this.prisma.admissionCycle.create({ data: { institutionId: actor.institutionId, slug, title, academicSession, closingDate: new Date(`${closingDate}T00:00:00.000Z`), status: 'OPEN', programmes, studyModes: modes, feeType, feeAmount: feeType === 'Paid' ? feeAmount as number : 0, currency: institution.currency } });
+    const cycle = await this.prisma.admissionCycle.create({ data: { institutionId: actor.institutionId, slug, title, academicSession, closingDate: new Date(`${closingDate}T00:00:00.000Z`), status: 'OPEN', programmes, studyModes: modes, requiredFields, feeType, feeAmount: feeType === 'Paid' ? feeAmount as number : 0, currency: institution.currency } });
     return this.normalizeCycle(cycle);
   }
 
@@ -137,7 +142,9 @@ export class AdmissionsService {
     if (phone.length < 7 || phone.length > 40) throw new BadRequestException('Enter a valid phone number.');
     if (!(cycle.programmes as string[]).includes(programme)) throw new BadRequestException('Choose a programme available in this application cycle.');
     if (!(cycle.studyModes as string[]).includes(studyMode as string)) throw new BadRequestException('Choose an available study mode.');
-    if (previousSchool.length < 2 || previousSchool.length > 180 || qualification.length < 2 || qualification.length > 180) throw new BadRequestException('Provide your previous school and entry qualification.');
+    const requiredFields = Array.isArray(cycle.requiredFields) ? cycle.requiredFields as string[] : ['previousSchool', 'qualification'];
+    const validField = (value: string, required: boolean) => value.length <= 180 && (required ? value.length >= 2 : value.length === 0 || value.length >= 2);
+    if (!validField(previousSchool, requiredFields.includes('previousSchool')) || !validField(qualification, requiredFields.includes('qualification'))) throw new BadRequestException('Complete the required applicant fields. Optional fields may be left blank.');
     const year = cycle.academicSession.slice(-2);
     const applicationNumber = `APP/${year}/${randomBytes(12).toString('hex').toUpperCase()}`;
     const feePending = cycle.feeType === 'Paid';

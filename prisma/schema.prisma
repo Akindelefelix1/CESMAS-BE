@@ -64,6 +64,7 @@ model AdmissionCycle {
   status          String   @default("OPEN")
   programmes      Json
   studyModes      Json     @map("study_modes")
+  requiredFields  Json     @default("[]") @map("required_fields")
   feeType         String   @map("fee_type")
   feeAmount       Int      @default(0) @map("fee_amount")
   currency        String   @default("NGN")
