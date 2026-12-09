@@ -10,11 +10,13 @@ import { AdmissionsController } from './admissions.controller';
 import { AdmissionsService } from './admissions.service';
 import { StudentsController } from './students.controller';
 import { StudentsService } from './students.service';
+import { RegistrationController } from './registration.controller';
+import { RegistrationService } from './registration.service';
 
 @Module({
   imports: [JwtModule.registerAsync({ global: true, inject: [ConfigService], useFactory: (config: ConfigService) => ({ secret: config.getOrThrow<string>('JWT_ACCESS_SECRET'), signOptions: { expiresIn: '15m' } }) })],
-  controllers: [AuthController, AdmissionsController, StudentsController],
-  providers: [AuthService, JwtAuthGuard, ApplicantAuthGuard, EmailService, AdmissionsService, StudentsService],
+  controllers: [AuthController, AdmissionsController, StudentsController, RegistrationController],
+  providers: [AuthService, JwtAuthGuard, ApplicantAuthGuard, EmailService, AdmissionsService, StudentsService, RegistrationService],
   exports: [AuthService],
 })
 export class AuthModule {}

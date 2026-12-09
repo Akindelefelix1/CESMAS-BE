@@ -146,10 +146,12 @@ export class StudentsService {
   async removeMany(userId: string, input: Record<string, unknown>) {
     const actor = await this.actor(userId, 'create'); const ids = input && Array.isArray(input.ids) ? [...new Set(input.ids.filter((id): id is string => typeof id === 'string' && id.length > 0))] : [];
     if (!ids.length || ids.length > 100) throw new BadRequestException('Select between 1 and 100 student records.');
+    const allowedProgrammes = actor.role === 'Class Tutor' ? await this.tutorProgrammes(actor.institutionId, actor.id) : null;
+    const scope = { institutionId: actor.institutionId, studentNumber: { in: ids }, ...(allowedProgrammes ? { programme: { in: [...allowedProgrammes] } } : {}) };
     return this.prisma.$transaction(async (transaction) => {
-      const found = await transaction.student.findMany({ where: { institutionId: actor.institutionId, studentNumber: { in: ids } }, select: { studentNumber: true } });
+      const found = await transaction.student.findMany({ where: scope, select: { studentNumber: true } });
       if (found.length !== ids.length) throw new NotFoundException('One or more selected student records were not found.');
-      const result = await transaction.student.deleteMany({ where: { institutionId: actor.institutionId, studentNumber: { in: ids } } });
+      const result = await transaction.student.deleteMany({ where: scope });
       return { success: true, deleted: result.count };
     });
   }

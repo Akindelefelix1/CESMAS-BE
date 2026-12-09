@@ -16,8 +16,8 @@ export class ApplicantAuthGuard implements CanActivate {
     try {
       const claims = await this.jwt.verifyAsync<{ sub: string; kind: string; email: string }>(token);
       if (!claims?.sub || claims.kind !== 'applicant') throw new UnauthorizedException();
-      const account = await this.prisma.applicantAccount.findUnique({ where: { id: claims.sub }, select: { id: true, email: true, name: true, emailVerifiedAt: true } });
-      if (!account?.emailVerifiedAt || account.email !== claims.email) throw new UnauthorizedException();
+      const account = await this.prisma.applicantAccount.findUnique({ where: { id: claims.sub }, select: { id: true, email: true, name: true, emailVerifiedAt: true, refreshHash: true } });
+      if (!account?.emailVerifiedAt || !account.refreshHash || account.email !== claims.email) throw new UnauthorizedException();
       request.applicant = { sub: account.id, email: account.email, name: account.name };
       return true;
     } catch { throw new UnauthorizedException('Applicant session is invalid or expired. Sign in again.'); }

@@ -41,8 +41,8 @@ const createPaths: Partial<Record<InstitutionRole, string[]>> = {
   'HR Officer': ['/hr', '/communication'], Librarian: ['/library'], 'Research Officer': ['/research', '/library'], 'QA Officer': ['/quality', '/results'],
 };
 const approvePaths: Partial<Record<InstitutionRole, string[]>> = {
-  'Institution Administrator': systemModules.map((item) => item.path), Registrar: ['/admissions', '/attendance', '/examinations', '/results', '/grading', '/finance', '/administration'],
-  Dean: ['/attendance', '/examinations', '/results', '/grading'], HOD: ['/attendance', '/examinations', '/results', '/grading'], Bursar: ['/finance'], 'QA Officer': ['/quality', '/results'],
+  'Institution Administrator': systemModules.map((item) => item.path), Registrar: ['/admissions', '/registration', '/attendance', '/examinations', '/results', '/grading', '/finance', '/administration'],
+  Dean: ['/registration', '/attendance', '/examinations', '/results', '/grading'], HOD: ['/registration', '/attendance', '/examinations', '/results', '/grading'], 'Course Adviser': ['/registration', '/teaching'], Bursar: ['/finance'], 'QA Officer': ['/quality', '/results'],
 };
 const exportPaths: Partial<Record<InstitutionRole, string[]>> = {
   'Institution Administrator': systemModules.map((item) => item.path), Registrar: ['/admissions', '/students', '/academics', '/attendance', '/examinations', '/results', '/grading', '/finance', '/reports', '/administration'],

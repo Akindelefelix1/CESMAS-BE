@@ -57,7 +57,17 @@ Admission cycles and applications are stored in Postgres and isolated by institu
 - `PATCH /api/v1/students/:studentNumber` — updates validated profile fields. Requires create permission.
 - `DELETE /api/v1/students/:studentNumber` and `DELETE /api/v1/students` — remove one record or up to 100 selected records within the signed-in institution. Bulk deletion is transactional.
 
-Student profiles and admission applications are separate records. Accepting an application does not automatically create a student account or student record.
+Accepting an admission application creates a pending-clearance student record with the applicant's verified email, phone, programme, and entry session. Existing student records with that institutional email are reused. The course-registration migration also backfills previously accepted applications that do not yet have a student record.
+
+### Course registration
+
+- `GET /api/v1/registration/dashboard?academicSession=2026%2F2027&semester=First%20semester&programme=All%20programmes&level=All%20levels` — returns institution-scoped offerings, enrollment analytics, filters, permissions, and (for Student users) only that student's selections and eligible courses.
+- `POST /api/v1/registration/offerings` — creates a course offering for one configured programme, academic level, session, and semester. Course codes may be reused by other programmes or levels, but not within the same programme/level/session/semester.
+- `POST /api/v1/registration/selections` — submits a student's course and study-mode selections. The API verifies the signed-in student's record, programme, level, study modes, credit limit, duplicate registrations, and seat capacity in a serializable transaction.
+- `GET /api/v1/registration/selections` — returns paginated, tenant-scoped registration rows or a selected course roster. Student users can only retrieve their own rows; Class Tutors are limited to assigned programmes.
+- `PATCH /api/v1/registration/selections/:registrationId` — updates a selection review status. Requires Course registration approve permission.
+
+Course offerings and student selections are persisted in Postgres. Course offerings are scoped by programme, academic level, session, and semester. The course-registration migration must be deployed before using these endpoints; the Render start command applies committed migrations.
 
 - `GET /api/v1/health` — process health and timestamp.
 - `POST /api/v1/auth/institutions` — create a pending institution and send a verification code to the first administrator's email.

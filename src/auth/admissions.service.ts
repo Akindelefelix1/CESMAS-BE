@@ -54,8 +54,17 @@ export class AdmissionsService {
     if (verification.resendCount >= 5) throw new ConflictException('The verification code resend limit has been reached.');
     if (Date.now() - verification.lastSentAt.getTime() < 60_000) throw new ConflictException('Wait one minute before requesting another verification code.');
     const code = String(randomInt(100_000, 1_000_000));
-    await this.prisma.applicantAccountVerification.update({ where: { id: verification.id }, data: { codeHash: this.applicantCodeHash(email, code), expiresAt: new Date(Date.now() + 15 * 60_000), attempts: 0, resendCount: { increment: 1 }, lastSentAt: new Date() } });
-    await this.email.sendInstitutionVerificationCode(email, 'CESMAS applicant account', code);
+    const codeHash = this.applicantCodeHash(email, code);
+    const expiresAt = new Date(Date.now() + 15 * 60_000);
+    const lastSentAt = new Date();
+    const rotated = await this.prisma.applicantAccountVerification.updateMany({ where: { id: verification.id, codeHash: verification.codeHash, lastSentAt: verification.lastSentAt, resendCount: verification.resendCount }, data: { codeHash, expiresAt, attempts: 0, resendCount: { increment: 1 }, lastSentAt } });
+    if (rotated.count !== 1) throw new ConflictException('A verification code was already sent. Wait one minute before requesting another.');
+    try {
+      await this.email.sendInstitutionVerificationCode(email, 'CESMAS applicant account', code);
+    } catch (error) {
+      await this.prisma.applicantAccountVerification.updateMany({ where: { id: verification.id, codeHash }, data: { codeHash: verification.codeHash, expiresAt: verification.expiresAt, attempts: verification.attempts, resendCount: verification.resendCount, lastSentAt: verification.lastSentAt } });
+      throw error;
+    }
     return { sent: true, expiresInMinutes: 15 };
   }
 
@@ -183,6 +192,12 @@ export class AdmissionsService {
     return { cycles: cycles.map((cycle) => this.normalizeCycle(cycle)), applications: applications.map((application) => this.normalizeApplication(application)), programmes: [...new Set(programmes)].sort((a, b) => a.localeCompare(b)) };
   }
 
+  async pendingReviewCount(userId: string) {
+    const actor = await this.actor(userId, 'view');
+    const count = await this.prisma.admissionApplication.count({ where: { institutionId: actor.institutionId, status: 'UNDER_REVIEW' } });
+    return { count };
+  }
+
   async createCycle(userId: string, input: Record<string, unknown>) {
     const actor = await this.actor(userId, 'create');
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new BadRequestException('Provide a valid application cycle.');
@@ -238,10 +253,26 @@ export class AdmissionsService {
     const toDb: Record<string, string> = { 'Payment required': 'PAYMENT_REQUIRED', 'Under review': 'UNDER_REVIEW', 'Offer issued': 'OFFER_ISSUED', Accepted: 'ACCEPTED', 'Documents needed': 'DOCUMENTS_NEEDED', Declined: 'DECLINED' };
     const status = toDb[String(input.status)];
     if (!status) throw new BadRequestException('Choose a valid application decision.');
-    const current = await this.prisma.admissionApplication.findFirst({ where: { applicationNumber, institutionId: actor.institutionId }, include: { cycle: true } });
-    if (!current) throw new NotFoundException('Admission application not found.');
-    if (current.feeStatus === 'PENDING' && status !== 'PAYMENT_REQUIRED') throw new ConflictException('The application fee must be paid before admissions review.');
-    const updated = await this.prisma.admissionApplication.update({ where: { id: current.id }, data: { status }, include: { cycle: true } });
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const current = await tx.admissionApplication.findFirst({ where: { applicationNumber, institutionId: actor.institutionId }, include: { cycle: true } });
+      if (!current) throw new NotFoundException('Admission application not found.');
+      if (current.feeStatus === 'PENDING' && status !== 'PAYMENT_REQUIRED') throw new ConflictException('The application fee must be paid before admissions review.');
+      const application = await tx.admissionApplication.update({ where: { id: current.id }, data: { status }, include: { cycle: true } });
+      if (status === 'ACCEPTED') {
+        const existingStudent = await tx.student.findFirst({ where: { institutionId: actor.institutionId, email: { equals: current.email, mode: 'insensitive' } }, select: { id: true } });
+        if (!existingStudent) {
+          const academicYear = new Intl.DateTimeFormat('en', { timeZone: 'Africa/Lagos', year: 'numeric' }).format(new Date());
+          const studentNumber = `CES/${academicYear}/${randomBytes(10).toString('hex').toUpperCase()}`;
+          const email = current.email.trim().toLowerCase();
+          await tx.student.upsert({
+            where: { institutionId_email: { institutionId: actor.institutionId, email } },
+            create: { institutionId: actor.institutionId, studentNumber, name: current.name, email, phone: current.phone, programme: current.programme, level: '100 Level', status: 'PENDING', entrySession: current.cycle.academicSession },
+            update: {},
+          });
+        }
+      }
+      return application;
+    });
     return this.normalizeApplication(updated);
   }
 

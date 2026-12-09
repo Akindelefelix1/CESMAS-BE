@@ -3,73 +3,76 @@ generator client {
 }
 
 datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
   directUrl = env("DATABASE_URL_UNPOOLED")
 }
 
 model Institution {
-  id        String   @id @default(uuid()) @db.Uuid
-  name      String
-  legalName String?  @map("legal_name")
-  slug      String   @unique
-  institutionType String @default("UNIVERSITY") @map("institution_type")
-  registrationNumber String? @map("registration_number")
-  contactEmail String @map("contact_email")
-  phone     String?
-  website   String?
-  addressLine1 String? @map("address_line_1")
-  addressLine2 String? @map("address_line_2")
-  city      String?
-  state     String?
-  postalCode String? @map("postal_code")
-  country   String
-  countryCode String @default("NG") @map("country_code")
-  timezone  String @default("Africa/Lagos")
-  currency  String @default("NGN")
-  academicYearStartMonth Int @default(9) @map("academic_year_start_month")
-  status    String   @default("ACTIVE")
-  createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt @map("updated_at")
-  users     User[]
-  invitations Invitation[]
-  emailVerification InstitutionEmailVerification?
-  academicConfig InstitutionAcademicConfig?
-  rolePermissions InstitutionRolePermission[]
-  customRoles InstitutionCustomRole[]
-  admissionCycles AdmissionCycle[]
-  admissionApplications AdmissionApplication[]
-  admissionPayments AdmissionPayment[]
-  students Student[]
+  id                     String                        @id @default(uuid()) @db.Uuid
+  name                   String
+  legalName              String?                       @map("legal_name")
+  slug                   String                        @unique
+  institutionType        String                        @default("UNIVERSITY") @map("institution_type")
+  registrationNumber     String?                       @map("registration_number")
+  contactEmail           String                        @map("contact_email")
+  phone                  String?
+  website                String?
+  addressLine1           String?                       @map("address_line_1")
+  addressLine2           String?                       @map("address_line_2")
+  city                   String?
+  state                  String?
+  postalCode             String?                       @map("postal_code")
+  country                String
+  countryCode            String                        @default("NG") @map("country_code")
+  timezone               String                        @default("Africa/Lagos")
+  currency               String                        @default("NGN")
+  academicYearStartMonth Int                           @default(9) @map("academic_year_start_month")
+  status                 String                        @default("ACTIVE")
+  createdAt              DateTime                      @default(now()) @map("created_at")
+  updatedAt              DateTime                      @updatedAt @map("updated_at")
+  users                  User[]
+  invitations            Invitation[]
+  emailVerification      InstitutionEmailVerification?
+  academicConfig         InstitutionAcademicConfig?
+  rolePermissions        InstitutionRolePermission[]
+  customRoles            InstitutionCustomRole[]
+  admissionCycles        AdmissionCycle[]
+  admissionApplications  AdmissionApplication[]
+  admissionPayments      AdmissionPayment[]
+  students               Student[]
+  courseOfferings        CourseOffering[]
+  courseRegistrations    CourseRegistration[]
 
   @@map("institutions")
 }
 
 model InstitutionAcademicConfig {
-  institutionId String @id @db.Uuid @map("institution_id")
-  institution Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
-  data Json @default("{}")
-  updatedAt DateTime @updatedAt @map("updated_at")
+  institutionId String      @id @map("institution_id") @db.Uuid
+  institution   Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  data          Json        @default("{}")
+  updatedAt     DateTime    @updatedAt @map("updated_at")
+
   @@map("institution_academic_config")
 }
 
 model AdmissionCycle {
-  id              String   @id @default(uuid()) @db.Uuid
-  institutionId   String   @db.Uuid @map("institution_id")
-  institution     Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
-  slug            String   @unique
+  id              String                 @id @default(uuid()) @db.Uuid
+  institutionId   String                 @map("institution_id") @db.Uuid
+  institution     Institution            @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  slug            String                 @unique
   title           String
-  academicSession String   @map("academic_session")
-  closingDate     DateTime @db.Date @map("closing_date")
-  status          String   @default("OPEN")
+  academicSession String                 @map("academic_session")
+  closingDate     DateTime               @map("closing_date") @db.Date
+  status          String                 @default("OPEN")
   programmes      Json
-  studyModes      Json     @map("study_modes")
-  requiredFields  Json     @default("[]") @map("required_fields")
-  feeType         String   @map("fee_type")
-  feeAmount       Int      @default(0) @map("fee_amount")
-  currency        String   @default("NGN")
-  createdAt       DateTime @default(now()) @map("created_at")
-  updatedAt       DateTime @updatedAt @map("updated_at")
+  studyModes      Json                   @map("study_modes")
+  requiredFields  Json                   @default("[]") @map("required_fields")
+  feeType         String                 @map("fee_type")
+  feeAmount       Int                    @default(0) @map("fee_amount")
+  currency        String                 @default("NGN")
+  createdAt       DateTime               @default(now()) @map("created_at")
+  updatedAt       DateTime               @updatedAt @map("updated_at")
   applications    AdmissionApplication[]
 
   @@index([institutionId, status, closingDate])
@@ -77,28 +80,28 @@ model AdmissionCycle {
 }
 
 model AdmissionApplication {
-  id              String   @id @default(uuid()) @db.Uuid
-  institutionId   String   @db.Uuid @map("institution_id")
-  institution     Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
-  cycleId         String   @db.Uuid @map("cycle_id")
-  cycle           AdmissionCycle @relation(fields: [cycleId], references: [id], onDelete: Restrict)
-  applicantAccountId String? @db.Uuid @map("applicant_account_id")
-  applicantAccount ApplicantAccount? @relation(fields: [applicantAccountId], references: [id], onDelete: SetNull)
-  applicationNumber String @unique @map("application_number")
-  name            String
-  email           String
-  phone           String
-  programme       String
-  studyMode       String   @map("study_mode")
-  previousSchool  String   @map("previous_school")
-  qualification   String
-  status          String   @default("UNDER_REVIEW")
-  feeStatus       String   @default("NOT_REQUIRED") @map("fee_status")
-  feeAmount       Int      @default(0) @map("fee_amount")
-  currency        String   @default("NGN")
-  submittedAt     DateTime @default(now()) @map("submitted_at")
-  updatedAt       DateTime @updatedAt @map("updated_at")
-  payments        AdmissionPayment[]
+  id                 String             @id @default(uuid()) @db.Uuid
+  institutionId      String             @map("institution_id") @db.Uuid
+  institution        Institution        @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  cycleId            String             @map("cycle_id") @db.Uuid
+  cycle              AdmissionCycle     @relation(fields: [cycleId], references: [id], onDelete: Restrict)
+  applicantAccountId String?            @map("applicant_account_id") @db.Uuid
+  applicantAccount   ApplicantAccount?  @relation(fields: [applicantAccountId], references: [id], onDelete: SetNull)
+  applicationNumber  String             @unique @map("application_number")
+  name               String
+  email              String
+  phone              String
+  programme          String
+  studyMode          String             @map("study_mode")
+  previousSchool     String             @map("previous_school")
+  qualification      String
+  status             String             @default("UNDER_REVIEW")
+  feeStatus          String             @default("NOT_REQUIRED") @map("fee_status")
+  feeAmount          Int                @default(0) @map("fee_amount")
+  currency           String             @default("NGN")
+  submittedAt        DateTime           @default(now()) @map("submitted_at")
+  updatedAt          DateTime           @updatedAt @map("updated_at")
+  payments           AdmissionPayment[]
 
   @@unique([institutionId, cycleId, email])
   @@index([institutionId, submittedAt])
@@ -108,15 +111,16 @@ model AdmissionApplication {
 }
 
 model ApplicantAccount {
-  id              String   @id @default(uuid()) @db.Uuid
-  email           String   @unique
+  id              String                 @id @default(uuid()) @db.Uuid
+  email           String                 @unique
   name            String
-  passwordHash    String   @map("password_hash")
-  emailVerifiedAt DateTime @map("email_verified_at")
-  refreshHash     String?  @map("refresh_hash")
-  createdAt       DateTime @default(now()) @map("created_at")
-  updatedAt       DateTime @updatedAt @map("updated_at")
+  passwordHash    String                 @map("password_hash")
+  emailVerifiedAt DateTime               @map("email_verified_at")
+  refreshHash     String?                @map("refresh_hash")
+  createdAt       DateTime               @default(now()) @map("created_at")
+  updatedAt       DateTime               @updatedAt @map("updated_at")
   applications    AdmissionApplication[]
+
   @@map("applicant_accounts")
 }
 
@@ -131,23 +135,25 @@ model ApplicantAccountVerification {
   resendCount  Int      @default(0) @map("resend_count")
   lastSentAt   DateTime @default(now()) @map("last_sent_at")
   createdAt    DateTime @default(now()) @map("created_at")
+
   @@index([expiresAt])
   @@map("applicant_account_verifications")
 }
+
 model AdmissionPayment {
-  id                    String   @id @default(uuid()) @db.Uuid
-  institutionId         String   @db.Uuid @map("institution_id")
-  institution           Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
-  applicationId         String   @db.Uuid @map("application_id")
+  id                    String               @id @default(uuid()) @db.Uuid
+  institutionId         String               @map("institution_id") @db.Uuid
+  institution           Institution          @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  applicationId         String               @map("application_id") @db.Uuid
   application           AdmissionApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
-  transactionReference  String   @unique @map("transaction_reference")
-  providerTransactionId String?  @unique @map("provider_transaction_id")
-  checkoutUrl           String   @map("checkout_url")
+  transactionReference  String               @unique @map("transaction_reference")
+  providerTransactionId String?              @unique @map("provider_transaction_id")
+  checkoutUrl           String               @map("checkout_url")
   amount                Int
   currency              String
-  status                String   @default("PENDING")
-  createdAt             DateTime @default(now()) @map("created_at")
-  updatedAt             DateTime @updatedAt @map("updated_at")
+  status                String               @default("PENDING")
+  createdAt             DateTime             @default(now()) @map("created_at")
+  updatedAt             DateTime             @updatedAt @map("updated_at")
 
   @@unique([applicationId])
   @@index([institutionId, applicationId, status])
@@ -155,31 +161,32 @@ model AdmissionPayment {
 }
 
 model Student {
-  id                         String   @id @default(uuid()) @db.Uuid
-  institutionId              String   @db.Uuid @map("institution_id")
-  institution                Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
-  studentNumber              String   @map("student_number")
-  name                       String
-  email                      String
-  phone                      String?
-  programme                  String
-  level                      String
-  status                     String   @default("ACTIVE")
-  outstandingBalance         Decimal? @db.Decimal(14, 2) @map("outstanding_balance")
-  dateOfBirth                DateTime? @db.Date @map("date_of_birth")
-  gender                     String?
-  faculty                    String?
-  entrySession               String?  @map("entry_session")
-  gpa                        Decimal? @db.Decimal(4, 2)
-  completedCredits           Int?     @map("completed_credits")
-  adviser                    String?
-  adviserEmail               String?  @map("adviser_email")
-  emergencyContactName       String?  @map("emergency_contact_name")
-  emergencyContactRelationship String? @map("emergency_contact_relationship")
-  emergencyContactPhone      String?  @map("emergency_contact_phone")
-  residence                  String?
-  createdAt                  DateTime @default(now()) @map("created_at")
-  updatedAt                  DateTime @updatedAt @map("updated_at")
+  id                           String               @id @default(uuid()) @db.Uuid
+  institutionId                String               @map("institution_id") @db.Uuid
+  institution                  Institution          @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  studentNumber                String               @map("student_number")
+  name                         String
+  email                        String
+  phone                        String?
+  programme                    String
+  level                        String
+  status                       String               @default("ACTIVE")
+  outstandingBalance           Decimal?             @map("outstanding_balance") @db.Decimal(14, 2)
+  dateOfBirth                  DateTime?            @map("date_of_birth") @db.Date
+  gender                       String?
+  faculty                      String?
+  entrySession                 String?              @map("entry_session")
+  gpa                          Decimal?             @db.Decimal(4, 2)
+  completedCredits             Int?                 @map("completed_credits")
+  adviser                      String?
+  adviserEmail                 String?              @map("adviser_email")
+  emergencyContactName         String?              @map("emergency_contact_name")
+  emergencyContactRelationship String?              @map("emergency_contact_relationship")
+  emergencyContactPhone        String?              @map("emergency_contact_phone")
+  residence                    String?
+  createdAt                    DateTime             @default(now()) @map("created_at")
+  updatedAt                    DateTime             @updatedAt @map("updated_at")
+  courseRegistrations          CourseRegistration[]
 
   @@unique([institutionId, studentNumber])
   @@unique([institutionId, email])
@@ -188,17 +195,60 @@ model Student {
   @@map("students")
 }
 
+model CourseOffering {
+  id              String               @id @default(uuid()) @db.Uuid
+  institutionId   String               @map("institution_id") @db.Uuid
+  institution     Institution          @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  code            String
+  title           String
+  programme       String
+  level           String
+  academicSession String               @map("academic_session")
+  semester        String
+  credits         Int
+  capacity        Int
+  lecturer        String
+  studyModes      Json                 @map("study_modes")
+  isOpen          Boolean              @default(true) @map("is_open")
+  createdAt       DateTime             @default(now()) @map("created_at")
+  updatedAt       DateTime             @updatedAt @map("updated_at")
+  registrations   CourseRegistration[]
+
+  @@unique([institutionId, programme, level, academicSession, semester, code])
+  @@index([institutionId, academicSession, semester, programme, level, isOpen])
+  @@map("course_offerings")
+}
+
+model CourseRegistration {
+  id            String         @id @default(uuid()) @db.Uuid
+  institutionId String         @map("institution_id") @db.Uuid
+  institution   Institution    @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  studentId     String         @map("student_id") @db.Uuid
+  student       Student        @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  offeringId    String         @map("offering_id") @db.Uuid
+  offering      CourseOffering @relation(fields: [offeringId], references: [id], onDelete: Cascade)
+  studyMode     String         @map("study_mode")
+  status        String         @default("SUBMITTED")
+  submittedAt   DateTime       @default(now()) @map("submitted_at")
+  updatedAt     DateTime       @updatedAt @map("updated_at")
+
+  @@unique([studentId, offeringId])
+  @@index([institutionId, offeringId, status])
+  @@index([institutionId, studentId, submittedAt])
+  @@map("course_registrations")
+}
+
 model InstitutionRolePermission {
-  id            String @id @default(uuid()) @db.Uuid
-  institutionId String @db.Uuid @map("institution_id")
+  id            String      @id @default(uuid()) @db.Uuid
+  institutionId String      @map("institution_id") @db.Uuid
   institution   Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
   role          String
-  modulePath    String @map("module_path")
-  view          Boolean @default(false)
-  create        Boolean @default(false)
-  approve       Boolean @default(false)
-  export        Boolean @default(false)
-  updatedAt     DateTime @updatedAt @map("updated_at")
+  modulePath    String      @map("module_path")
+  view          Boolean     @default(false)
+  create        Boolean     @default(false)
+  approve       Boolean     @default(false)
+  export        Boolean     @default(false)
+  updatedAt     DateTime    @updatedAt @map("updated_at")
 
   @@unique([institutionId, role, modulePath])
   @@index([institutionId, role])
@@ -207,7 +257,7 @@ model InstitutionRolePermission {
 
 model InstitutionCustomRole {
   id            String      @id @default(uuid()) @db.Uuid
-  institutionId String      @db.Uuid @map("institution_id")
+  institutionId String      @map("institution_id") @db.Uuid
   institution   Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
   name          String
   createdAt     DateTime    @default(now()) @map("created_at")
@@ -219,19 +269,19 @@ model InstitutionCustomRole {
 }
 
 model User {
-  id             String    @id @default(uuid()) @db.Uuid
-  institutionId  String    @db.Uuid @map("institution_id")
-  institution    Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
-  email          String
-  name           String
-  passwordHash   String    @map("password_hash")
-  role           String    @default("Institution Administrator")
-  active         Boolean   @default(true)
-  refreshHash    String?   @map("refresh_hash")
-  loginEmailAlerts Boolean @default(true) @map("login_email_alerts")
-  invitationsSent Invitation[] @relation("Inviter")
-  createdAt      DateTime  @default(now()) @map("created_at")
-  updatedAt      DateTime  @updatedAt @map("updated_at")
+  id               String       @id @default(uuid()) @db.Uuid
+  institutionId    String       @map("institution_id") @db.Uuid
+  institution      Institution  @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  email            String
+  name             String
+  passwordHash     String       @map("password_hash")
+  role             String       @default("Institution Administrator")
+  active           Boolean      @default(true)
+  refreshHash      String?      @map("refresh_hash")
+  loginEmailAlerts Boolean      @default(true) @map("login_email_alerts")
+  invitationsSent  Invitation[] @relation("Inviter")
+  createdAt        DateTime     @default(now()) @map("created_at")
+  updatedAt        DateTime     @updatedAt @map("updated_at")
 
   @@unique([institutionId, email])
   @@index([institutionId])
@@ -240,34 +290,35 @@ model User {
 }
 
 model InstitutionEmailVerification {
-  id                String      @id @default(uuid()) @db.Uuid
-  institutionId     String      @unique @db.Uuid @map("institution_id")
-  institution       Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
-  contactEmail      String      @map("contact_email")
-  ownerEmail        String      @map("owner_email")
-  ownerCodeHash     String      @map("owner_code_hash")
-  expiresAt         DateTime    @map("expires_at")
-  attempts          Int         @default(0)
-  resendCount       Int         @default(0) @map("resend_count")
-  lastSentAt        DateTime    @default(now()) @map("last_sent_at")
-  createdAt         DateTime    @default(now()) @map("created_at")
+  id            String      @id @default(uuid()) @db.Uuid
+  institutionId String      @unique @map("institution_id") @db.Uuid
+  institution   Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  contactEmail  String      @map("contact_email")
+  ownerEmail    String      @map("owner_email")
+  ownerCodeHash String      @map("owner_code_hash")
+  expiresAt     DateTime    @map("expires_at")
+  attempts      Int         @default(0)
+  resendCount   Int         @default(0) @map("resend_count")
+  lastSentAt    DateTime    @default(now()) @map("last_sent_at")
+  createdAt     DateTime    @default(now()) @map("created_at")
 
   @@index([contactEmail, ownerEmail])
   @@map("institution_email_verifications")
 }
 
 model Invitation {
-  id             String   @id @default(uuid()) @db.Uuid
-  institutionId  String   @db.Uuid @map("institution_id")
-  institution    Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
-  inviterId      String   @db.Uuid @map("inviter_id")
-  inviter        User     @relation("Inviter", fields: [inviterId], references: [id], onDelete: Cascade)
-  email          String
-  role           String
-  tokenHash      String   @unique @map("token_hash")
-  expiresAt      DateTime @map("expires_at")
-  acceptedAt     DateTime? @map("accepted_at")
-  createdAt      DateTime @default(now()) @map("created_at")
+  id            String      @id @default(uuid()) @db.Uuid
+  institutionId String      @map("institution_id") @db.Uuid
+  institution   Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  inviterId     String      @map("inviter_id") @db.Uuid
+  inviter       User        @relation("Inviter", fields: [inviterId], references: [id], onDelete: Cascade)
+  email         String
+  role          String
+  tokenHash     String      @unique @map("token_hash")
+  expiresAt     DateTime    @map("expires_at")
+  acceptedAt    DateTime?   @map("accepted_at")
+  createdAt     DateTime    @default(now()) @map("created_at")
+
   @@index([institutionId, email])
   @@map("invitations")
 }
