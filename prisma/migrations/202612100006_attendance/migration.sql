@@ -1,4 +1,4 @@
-﻿CREATE TABLE "attendance_sessions" (
+CREATE TABLE "attendance_sessions" (
   "id" UUID NOT NULL,
   "institution_id" UUID NOT NULL,
   "offering_id" UUID NOT NULL,
