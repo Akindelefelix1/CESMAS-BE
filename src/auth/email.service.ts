@@ -6,6 +6,9 @@ type ZohoTokenResponse = {
   expires_in?: unknown;
 };
 
+export const institutionInvitationLifetimeDays = 7;
+export const institutionInvitationLifetimeMs = institutionInvitationLifetimeDays * 24 * 60 * 60 * 1000;
+
 @Injectable()
 export class EmailService {
   private readonly logger = new Logger(EmailService.name);
@@ -75,7 +78,7 @@ export class EmailService {
     inviteUrl.searchParams.set('token', token);
     const escape = (value: string) => value.replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character] ?? character);
     const payload = { fromAddress: from, toAddress: email, subject: `Invitation to join ${institutionName.replace(/[\r\n]/g, ' ')}`,
-      content: `<p>Hello,</p><p>${escape(inviterName)} invited you to join <strong>${escape(institutionName)}</strong> on CESMAS as <strong>${escape(role)}</strong>.</p><p><a href="${inviteUrl.toString()}">Accept your invitation</a> and set up your account. This secure link expires in 7 days.</p><p>If you were not expecting this invitation, you can ignore this email.</p><p>Regards,<br><strong>${escape(fromName)}</strong></p>`, mailFormat: 'html', askReceipt: 'no' };
+      content: `<p>Hello,</p><p>${escape(inviterName)} invited you to join <strong>${escape(institutionName)}</strong> on CESMAS as <strong>${escape(role)}</strong>.</p><p><a href="${inviteUrl.toString()}">Accept your invitation</a> and set up your account. This secure link expires in ${institutionInvitationLifetimeDays} days.</p><p>If you were not expecting this invitation, you can ignore this email.</p><p>Regards,<br><strong>${escape(fromName)}</strong></p>`, mailFormat: 'html', askReceipt: 'no' };
     let response = await this.send(apiUrl, await this.getAccessToken(), payload);
     if (response.status === 401 && this.hasRefreshConfig()) response = await this.send(apiUrl, await this.refreshAccessToken(), payload);
     if (!response.ok) { this.logger.error(`Zoho Mail API returned HTTP ${response.status} while sending an institution invitation`); throw new ServiceUnavailableException('The invitation email could not be sent. Check the Zoho Mail API settings.'); }

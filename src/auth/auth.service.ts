@@ -8,7 +8,7 @@ import type { OnboardInstitutionDto } from './onboard.dto';
 import type { ResendInstitutionVerificationDto, VerifyInstitutionEmailDto } from './verify-institution-email.dto';
 import type { UpdateProfileDto } from './update-profile.dto';
 import { isDisposableEmail } from './disposable-email';
-import { EmailService } from './email.service';
+import { EmailService, institutionInvitationLifetimeMs } from './email.service';
 import { effectivePermissions, institutionRoles, systemModules, type PermissionFlags } from './role-permissions';
 
 @Injectable()
@@ -210,7 +210,7 @@ export class AuthService {
     if (!actor?.active) throw new UnauthorizedException();
     if (actor.role !== 'Institution Administrator') await this.assertModulePermission(userId, '/administration', 'view');
     const users = await this.prisma.user.findMany({ where: { institutionId: actor.institutionId }, select: { id: true, name: true, email: true, role: true, active: true }, orderBy: [{ name: 'asc' }] });
-    const invitations = await this.prisma.invitation.findMany({ where: { institutionId: actor.institutionId, acceptedAt: null, expiresAt: { gt: new Date() } }, select: { id: true, email: true, role: true, expiresAt: true, createdAt: true }, orderBy: { createdAt: 'desc' } });
+    const invitations = await this.prisma.invitation.findMany({ where: { institutionId: actor.institutionId, acceptedAt: null }, select: { id: true, email: true, role: true, expiresAt: true, createdAt: true }, orderBy: { createdAt: 'desc' } });
     return { members: users, invitations };
   }
 
@@ -229,10 +229,30 @@ export class AuthService {
     const existing = await this.prisma.invitation.findFirst({ where: { institutionId: actor.institutionId, email, acceptedAt: null, expiresAt: { gt: new Date() } } });
     if (existing) throw new ConflictException('An active invitation has already been sent to this email.');
     const token = randomBytes(32).toString('hex');
-    const invitation = await this.prisma.invitation.create({ data: { institutionId: actor.institutionId, inviterId: actor.id, email, role, tokenHash: this.hash(token), expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000) } });
+    const expiresAt = new Date(Date.now() + institutionInvitationLifetimeMs);
+    const invitation = await this.prisma.invitation.create({ data: { institutionId: actor.institutionId, inviterId: actor.id, email, role, tokenHash: this.hash(token), expiresAt } });
     try { await this.email.sendInstitutionInvitation(email, actor.institution.name, actor.name, role, token); }
     catch (error) { await this.prisma.invitation.delete({ where: { id: invitation.id } }); throw error; }
     return { id: invitation.id, email, role, expiresAt: invitation.expiresAt };
+  }
+
+  async resendInstitutionInvitation(userId: string, invitationId: string) {
+    const actor = await this.prisma.user.findUnique({ where: { id: userId }, include: { institution: { select: { id: true, name: true } } } });
+    if (!actor?.active) throw new UnauthorizedException();
+    await this.assertModulePermission(userId, '/administration', 'create');
+    const invitation = await this.prisma.invitation.findFirst({ where: { id: invitationId, institutionId: actor.institutionId, acceptedAt: null } });
+    if (!invitation) throw new NotFoundException('This invitation is no longer pending.');
+    const token = randomBytes(32).toString('hex');
+    const tokenHash = this.hash(token);
+    const expiresAt = new Date(Date.now() + institutionInvitationLifetimeMs);
+    const updated = await this.prisma.invitation.updateMany({ where: { id: invitation.id, acceptedAt: null, tokenHash: invitation.tokenHash }, data: { tokenHash, expiresAt, inviterId: actor.id } });
+    if (updated.count !== 1) throw new ConflictException('This invitation changed while it was being resent. Refresh the directory and try again.');
+    try { await this.email.sendInstitutionInvitation(invitation.email, actor.institution.name, actor.name, invitation.role, token); }
+    catch (error) {
+      await this.prisma.invitation.updateMany({ where: { id: invitation.id, acceptedAt: null, tokenHash }, data: { tokenHash: invitation.tokenHash, expiresAt: invitation.expiresAt, inviterId: invitation.inviterId } });
+      throw error;
+    }
+    return { id: invitation.id, email: invitation.email, role: invitation.role, createdAt: invitation.createdAt, expiresAt };
   }
 
   async updateInstitutionMember(actorId: string, memberId: string, input: { role?: unknown; active?: unknown }) {
@@ -272,7 +292,7 @@ export class AuthService {
     if (password.length < 8) throw new BadRequestException('Password must contain at least 8 characters.');
     if (password.length > 1024) throw new BadRequestException('Password must be no longer than 1024 characters.');
     const invitation = await this.prisma.invitation.findUnique({ where: { tokenHash: this.hash(token) }, include: { institution: { select: { name: true } } } });
-    if (!invitation || invitation.acceptedAt || invitation.expiresAt <= new Date()) throw new BadRequestException('This invitation is invalid or has expired. Ask your institution administrator to send another.');
+    if (!invitation || invitation.acceptedAt || invitation.expiresAt <= new Date()) throw new BadRequestException('This invitation was already used, has expired, or is no longer valid. Ask your institution administrator to resend it from Administration; the new link is valid for seven days.');
     const passwordHash = await argon2.hash(password);
     const user = await this.prisma.$transaction(async (tx) => {
       const created = await tx.user.create({ data: { institutionId: invitation.institutionId, email: invitation.email, name, role: invitation.role, passwordHash, active: true } });
