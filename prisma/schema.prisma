@@ -44,6 +44,8 @@ model Institution {
   financeTransactions    FinanceTransaction[]
   students               Student[]
   defermentRequests      StudentDefermentRequest[]
+  counsellingCategories  CounsellingCategory[]
+  counsellingRequests    CounsellingRequest[]
   courseOfferings        CourseOffering[]
   courseRegistrations    CourseRegistration[]
   gradingSchemes         GradingScheme[]
@@ -200,6 +202,7 @@ model Student {
   financeTransactions          FinanceTransaction[]
   courseGradeRecords           CourseGradeRecord[]
   defermentRequests            StudentDefermentRequest[]
+  counsellingRequests          CounsellingRequest[]
 
   @@unique([institutionId, studentNumber])
   @@unique([institutionId, email])
@@ -231,6 +234,49 @@ model StudentDefermentRequest {
   @@index([institutionId, studentId, submittedAt])
   @@unique([institutionId, studentId, requestKey])
   @@map("student_deferment_requests")
+}
+
+model CounsellingCategory {
+  id            String               @id @default(uuid()) @db.Uuid
+  institutionId String               @map("institution_id") @db.Uuid
+  institution   Institution          @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  name          String
+  nameKey       String               @map("name_key")
+  counsellor    String
+  description   String               @default("") @db.Text
+  active        Boolean              @default(true)
+  createdAt     DateTime             @default(now()) @map("created_at")
+  updatedAt     DateTime             @updatedAt @map("updated_at")
+  requests      CounsellingRequest[]
+
+  @@unique([institutionId, nameKey])
+  @@index([institutionId, active, name])
+  @@map("counselling_categories")
+}
+
+model CounsellingRequest {
+  id            String              @id @default(uuid()) @db.Uuid
+  institutionId String              @map("institution_id") @db.Uuid
+  institution   Institution         @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  studentId     String              @map("student_id") @db.Uuid
+  student       Student             @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  categoryId    String              @map("category_id") @db.Uuid
+  category      CounsellingCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  preferredDate DateTime            @map("preferred_date") @db.Date
+  preferredTime String              @map("preferred_time")
+  details       String              @default("") @db.Text
+  assignedTo    String              @map("assigned_to")
+  status        String              @default("REQUESTED")
+  adminNote     String?             @map("admin_note") @db.Text
+  lastActionById   String?           @map("last_action_by_id") @db.Uuid
+  lastActionByName String?           @map("last_action_by_name")
+  submittedAt   DateTime            @default(now()) @map("submitted_at")
+  reviewedAt    DateTime?           @map("reviewed_at")
+  updatedAt     DateTime            @updatedAt @map("updated_at")
+
+  @@index([institutionId, status, submittedAt])
+  @@index([institutionId, studentId, submittedAt])
+  @@map("counselling_requests")
 }
 
 model FinanceInvoice {

@@ -71,22 +71,23 @@ export class DefermentsService {
   async list(userId: string, query: Record<string, string>) {
     const actor = await this.actor(userId);
     if (!await this.hasPermission(actor, 'view')) throw new ForbiddenException('Your role does not have view access to deferment requests.');
-    const page = Number(query.page ?? 1);
-    const pageSize = Number(query.pageSize ?? 20);
+    const page = Number(typeof query.page === 'string' ? query.page : 1);
+    const pageSize = Number(typeof query.pageSize === 'string' ? query.pageSize : 20);
     if (!Number.isInteger(page) || page < 1 || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100) throw new BadRequestException('Page must be positive and page size must be between 1 and 100.');
     const statusMap: Record<string, string> = { 'Pending approval': 'PENDING', Approved: 'APPROVED', Declined: 'DECLINED' };
-    if (query.status && query.status !== 'All requests' && !statusMap[query.status]) throw new BadRequestException('Choose a valid deferment status.');
+    const statusFilter = typeof query.status === 'string' ? query.status : '';
+    if (statusFilter && statusFilter !== 'All requests' && !statusMap[statusFilter]) throw new BadRequestException('Choose a valid deferment status.');
     const isStudent = actor.role === 'Student';
     const canReview = !isStudent && await this.hasPermission(actor, 'approve');
     if (!isStudent && !canReview) throw new ForbiddenException('Only authorised reviewers can view student deferment requests.');
     const student = isStudent ? await this.studentForActor(actor) : null;
     const currentSession = await this.currentSession(actor.institutionId);
     const sessions = this.sessionsFrom(currentSession);
-    const search = (query.search ?? '').trim().slice(0, 200);
+    const search = (typeof query.search === 'string' ? query.search : '').trim().slice(0, 200);
     const where: Prisma.StudentDefermentRequestWhereInput = {
       institutionId: actor.institutionId,
       ...(student ? { studentId: student.id } : {}),
-      ...(query.status && query.status !== 'All requests' ? { status: statusMap[query.status] } : {}),
+      ...(statusFilter && statusFilter !== 'All requests' ? { status: statusMap[statusFilter] } : {}),
       ...(search ? { OR: [
         { student: { name: { contains: search, mode: 'insensitive' } } },
         { student: { studentNumber: { contains: search, mode: 'insensitive' } } },
@@ -117,6 +118,7 @@ export class DefermentsService {
   async create(userId: string, input: Record<string, unknown>) {
     const actor = await this.actor(userId);
     if (!await this.hasPermission(actor, 'create')) throw new ForbiddenException('Your role does not have permission to submit deferment requests.');
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new BadRequestException('Provide a valid deferment request.');
     const student = await this.studentForActor(actor);
     const type = typeof input.type === 'string' ? input.type : '';
     if (!requestTypes.includes(type as RequestType)) throw new BadRequestException('Choose a valid deferment type.');
@@ -125,7 +127,9 @@ export class DefermentsService {
     const sessions = this.sessionsFrom(current);
     if (!sessions.includes(requestedSession)) throw new BadRequestException('Choose an available academic session.');
     const course = typeof input.course === 'string' ? input.course.trim() : '';
-    if (['Course', 'Examination'].includes(type) && course.length < 2) throw new BadRequestException('Enter the course or examination you want to defer.');
+    const requiresCourse = type === 'Course' || type === 'Examination';
+    if (requiresCourse && course.length < 2) throw new BadRequestException('Enter the course or examination you want to defer.');
+    if (!requiresCourse && course) throw new BadRequestException('Course or examination details only apply to course and examination deferments.');
     if (course.length > 160) throw new BadRequestException('Course or examination must be 160 characters or fewer.');
     const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
     if (reason.length < 10 || reason.length > 4000) throw new BadRequestException('Reason must contain 10 to 4,000 characters.');
@@ -150,10 +154,12 @@ export class DefermentsService {
   async review(userId: string, id: string, input: Record<string, unknown>) {
     const actor = await this.actor(userId);
     if (actor.role === 'Student' || !await this.hasPermission(actor, 'approve')) throw new ForbiddenException('Your role does not have permission to review deferment requests.');
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new BadRequestException('Provide a valid review decision.');
     const decision = input.status === 'Approved' ? 'APPROVED' : input.status === 'Declined' ? 'DECLINED' : '';
     if (!decision) throw new BadRequestException('Choose Approved or Declined.');
     const adminNote = typeof input.adminNote === 'string' ? input.adminNote.trim() : '';
     if (adminNote.length > 1000) throw new BadRequestException('Review note must be 1,000 characters or fewer.');
+    if (decision === 'DECLINED' && adminNote.length < 5) throw new BadRequestException('Add a short explanation when declining a request.');
     const existing = await this.prisma.studentDefermentRequest.findFirst({ where: { id, institutionId: actor.institutionId }, select: { id: true, status: true } });
     if (!existing) throw new NotFoundException('Deferment request not found.');
     if (existing.status !== 'PENDING') throw new ConflictException('This deferment request has already been reviewed.');

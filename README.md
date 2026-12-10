@@ -66,6 +66,16 @@ Accepting an admission application creates a pending-clearance student record wi
 - `POST /api/v1/deferments` creates an admission, semester, course, or examination deferment request. The API derives the student identity from the signed-in account, validates the requested session and reason, and prevents duplicate pending requests.
 - `PATCH /api/v1/deferments/:id/review` records an `Approved` or `Declined` decision and optional administrator note. The decision is tenant-scoped, requires review permission, and can only be recorded once.
 
+### Guidance and counselling
+
+- `GET /api/v1/counselling?page=1` returns active request options and the signed-in student's requests, or paginated institution requests for authorised counselling reviewers. Confidential request details are never returned to unrelated staff.
+- `POST /api/v1/counselling/categories` and `PATCH /api/v1/counselling/categories/:id` let counselling reviewers create options and activate or deactivate them. Default options are seeded for each institution when its counselling workspace is first opened.
+- `POST /api/v1/counselling/requests` creates a private request using the student linked to the authenticated account, an active option, and a future preferred date/time.
+- `PATCH /api/v1/counselling/requests/:id` lets authorised reviewers assign the request and progress it through its valid review statuses. Declines require a student-facing explanation.
+- `PATCH /api/v1/counselling/requests/:id/cancel` lets the owning student cancel a request that is still awaiting action.
+
+Counselling categories and requests are stored in tenant-scoped Postgres tables. Student users receive counselling view and request access by default; reviewer access is controlled by the institution's counselling module permissions.
+
 Deferment requests are stored in Postgres. Admission deferment is available while the student's record is pending clearance; course and examination requests require the requested course or examination name. The committed migration is applied by the Render start command.
 
 ### Announcements
