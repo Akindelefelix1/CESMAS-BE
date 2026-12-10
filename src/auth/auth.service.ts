@@ -418,8 +418,37 @@ export class AuthService {
         if (!programmeNames.has((lecture.programme as string).trim().toLowerCase()) || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(lecture.startTime as string) || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(lecture.endTime as string) || (lecture.endTime as string) <= (lecture.startTime as string)) throw new BadRequestException(`tutorAssignments[${index}].fixedLectureTimes[${slotIndex}] has an invalid programme or time range.`);
       }
     }
-    const json = JSON.parse(JSON.stringify({ ...existing, units, departments, programmes, tutorAssignments: assignments }));
-    return (await this.prisma.institutionAcademicConfig.upsert({ where: { institutionId: user.institutionId }, create: { institutionId: user.institutionId, data: json }, update: { data: json } })).data;
+    const teachingOptions = data.teachingOptions ?? existing.teachingOptions ?? { lectureTitles: [], cohorts: [], locations: [] };
+    if (!teachingOptions || typeof teachingOptions !== 'object' || Array.isArray(teachingOptions)) throw new BadRequestException('teachingOptions must be an object.');
+    for (const key of ['lectureTitles', 'cohorts', 'locations']) { const values = (teachingOptions as Record<string, unknown>)[key]; if (!Array.isArray(values) || values.length > 500 || values.some((value) => typeof value !== 'string' || !value.trim() || value.length > 200) || new Set((values as string[]).map((value) => value.trim().toLowerCase())).size !== values.length) throw new BadRequestException(`teachingOptions.${key} must contain up to 500 unique non-empty names.`); }
+    const json = JSON.parse(JSON.stringify({ ...existing, units, departments, programmes, tutorAssignments: assignments, teachingOptions }));
+    const saved = (await this.prisma.institutionAcademicConfig.upsert({ where: { institutionId: user.institutionId }, create: { institutionId: user.institutionId, data: json }, update: { data: json } })).data;
+    const previous = Array.isArray(existing.tutorAssignments) ? existing.tutorAssignments as Record<string, unknown>[] : [];
+    const createdSlots = (assignments as Record<string, unknown>[]).flatMap((assignment) => {
+      const prior = previous.find((item) => item.tutorUserId === assignment.tutorUserId);
+      const oldIds = new Set(Array.isArray(prior?.fixedLectureTimes) ? (prior!.fixedLectureTimes as Record<string, unknown>[]).map((slot) => slot.id) : []);
+      const slots = Array.isArray(assignment.fixedLectureTimes) ? assignment.fixedLectureTimes as Record<string, unknown>[] : [];
+      return slots.filter((slot) => !oldIds.has(slot.id)).map((slot) => ({ assignment, slot }));
+    });
+    for (const { assignment, slot } of createdSlots) {
+      const recipient = await this.prisma.user.findFirst({ where: { id: String(assignment.tutorUserId), institutionId: user.institutionId, active: true }, select: { email: true, name: true } });
+      if (!recipient) continue;
+      const subject = 'New teaching assignment';
+      const body = `Hello ${recipient.name}, you have been assigned ${String(slot.title)} (${String(slot.programme)}, ${String(slot.cohort)}) on ${String(slot.day)} from ${String(slot.startTime)} to ${String(slot.endTime)} at ${String(slot.location)}.`;
+      const institution = await this.prisma.institution.findUnique({ where: { id: user.institutionId }, select: { name: true } });
+      const notice = await this.prisma.announcement.create({ data: { institutionId: user.institutionId, createdById: userId, createdByName: 'CESMAS', subject, body, audience: 'Assigned staff', channel: 'Email and in-app notification', status: 'SENDING', recipients: { create: [{ email: recipient.email, channel: 'IN_APP', status: 'DELIVERED', deliveredAt: new Date() }, { email: recipient.email, channel: 'EMAIL', status: 'PENDING' }] } } });
+      try {
+        await this.email.sendAnnouncement(recipient.email, institution?.name ?? 'CESMAS', subject, body);
+        await this.prisma.announcementRecipient.update({ where: { announcementId_email_channel: { announcementId: notice.id, email: recipient.email, channel: 'EMAIL' } }, data: { status: 'DELIVERED', deliveredAt: new Date(), failureReason: null } });
+        await this.prisma.announcement.update({ where: { id: notice.id }, data: { status: 'SENT', sentAt: new Date() } });
+      } catch (error) {
+        const reason = error instanceof Error ? error.message.slice(0, 500) : 'Email delivery failed.';
+        await this.prisma.announcementRecipient.update({ where: { announcementId_email_channel: { announcementId: notice.id, email: recipient.email, channel: 'EMAIL' } }, data: { status: 'FAILED', failureReason: reason } });
+        await this.prisma.announcement.update({ where: { id: notice.id }, data: { status: 'PARTIAL', sentAt: new Date() } });
+        this.logger.warn(`Teaching assignment email failed for ${recipient.email}: ${reason}`);
+      }
+    }
+    return saved;
   }
 
   private async updateOwnTutorSchedule(userId: string, institutionId: string, input: Record<string, unknown>, existing: Record<string, unknown>) {

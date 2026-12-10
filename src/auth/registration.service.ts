@@ -142,7 +142,7 @@ export class RegistrationService {
     if (title.length < 3 || title.length > 160) throw new BadRequestException('Course title must be 3 to 160 characters.');
     if (level.length > 40 || !levels.includes(level)) throw new BadRequestException('Choose a valid academic level.');
     if (!semesters.includes(semester)) throw new BadRequestException('Choose a valid semester.');
-    if (lecturer.length < 2 || lecturer.length > 120) throw new BadRequestException('Enter a valid lecturer name.');
+    if (lecturer.length > 120) throw new BadRequestException('Lecturer name cannot exceed 120 characters.');
     if (!Number.isSafeInteger(credits) || (credits as number) < 1 || (credits as number) > 10) throw new BadRequestException('Credit units must be a whole number from 1 to 10.');
     if (!Number.isSafeInteger(capacity) || (capacity as number) < 1 || (capacity as number) > 100_000) throw new BadRequestException('Seat capacity must be a whole number from 1 to 100,000.');
     if (!modes.length || modes.some((mode) => !studyModes.includes(mode as string))) throw new BadRequestException('Choose at least one valid study mode.');
