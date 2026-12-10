@@ -1,11 +1,13 @@
 generator client {
   provider = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
 }
 
 datasource db {
   provider  = "postgresql"
   url       = env("DATABASE_URL")
   directUrl = env("DATABASE_URL_UNPOOLED")
+  extensions = [pg_trgm]
 }
 
 model Institution {
@@ -37,6 +39,7 @@ model Institution {
   academicConfig         InstitutionAcademicConfig?
   rolePermissions        InstitutionRolePermission[]
   customRoles            InstitutionCustomRole[]
+  systemRoleDefinitions  InstitutionSystemRoleDefinition[]
   admissionCycles        AdmissionCycle[]
   admissionApplications  AdmissionApplication[]
   admissionPayments      AdmissionPayment[]
@@ -123,6 +126,10 @@ model AdmissionApplication {
   @@index([institutionId, submittedAt])
   @@index([institutionId, status])
   @@index([applicantAccountId, submittedAt])
+  @@index([applicationNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "admission_applications_application_number_trgm_idx")
+  @@index([name(ops: raw("gin_trgm_ops"))], type: Gin, map: "admission_applications_name_trgm_idx")
+  @@index([email(ops: raw("gin_trgm_ops"))], type: Gin, map: "admission_applications_email_trgm_idx")
+  @@index([programme(ops: raw("gin_trgm_ops"))], type: Gin, map: "admission_applications_programme_trgm_idx")
   @@map("admission_applications")
 }
 
@@ -216,6 +223,10 @@ model Student {
   @@unique([institutionId, email])
   @@index([institutionId, status, name])
   @@index([institutionId, programme, level])
+  @@index([name(ops: raw("gin_trgm_ops"))], type: Gin, map: "students_name_trgm_idx")
+  @@index([studentNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "students_student_number_trgm_idx")
+  @@index([email(ops: raw("gin_trgm_ops"))], type: Gin, map: "students_email_trgm_idx")
+  @@index([programme(ops: raw("gin_trgm_ops"))], type: Gin, map: "students_programme_trgm_idx")
   @@map("students")
 }
 
@@ -241,6 +252,9 @@ model StudentDefermentRequest {
   @@index([institutionId, status, submittedAt])
   @@index([institutionId, studentId, submittedAt])
   @@unique([institutionId, studentId, requestKey])
+  @@index([reason(ops: raw("gin_trgm_ops"))], type: Gin, map: "student_deferment_requests_reason_trgm_idx")
+  @@index([course(ops: raw("gin_trgm_ops"))], type: Gin, map: "student_deferment_requests_course_trgm_idx")
+  @@index([type(ops: raw("gin_trgm_ops"))], type: Gin, map: "student_deferment_requests_type_trgm_idx")
   @@map("student_deferment_requests")
 }
 
@@ -304,6 +318,9 @@ model LibraryResource {
   @@index([institutionId, programme, createdAt])
   @@index([institutionId, createdAt])
   @@unique([institutionId, sourceId])
+  @@index([title(ops: raw("gin_trgm_ops"))], type: Gin, map: "library_resources_title_trgm_idx")
+  @@index([description(ops: raw("gin_trgm_ops"))], type: Gin, map: "library_resources_description_trgm_idx")
+  @@index([programme(ops: raw("gin_trgm_ops"))], type: Gin, map: "library_resources_programme_trgm_idx")
   @@map("library_resources")
 }
 
@@ -322,6 +339,8 @@ model InstitutionReport {
 
   @@index([institutionId, createdAt])
   @@index([institutionId, area, academicSession])
+  @@index([name(ops: raw("gin_trgm_ops"))], type: Gin, map: "institution_reports_name_trgm_idx")
+  @@index([createdByName(ops: raw("gin_trgm_ops"))], type: Gin, map: "institution_reports_created_by_name_trgm_idx")
   @@map("institution_reports")
 }
 
@@ -347,6 +366,8 @@ model FinanceInvoice {
 
   @@unique([institutionId, invoiceNumber])
   @@index([institutionId, studentId, status])
+  @@index([invoiceNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "finance_invoices_invoice_number_trgm_idx")
+  @@index([purpose(ops: raw("gin_trgm_ops"))], type: Gin, map: "finance_invoices_purpose_trgm_idx")
   @@map("finance_invoices")
 }
 
@@ -380,6 +401,9 @@ model FinanceTransaction {
   @@index([institutionId, createdAt])
   @@index([institutionId, studentId, status])
   @@index([institutionId, invoiceId])
+  @@index([transactionReference(ops: raw("gin_trgm_ops"))], type: Gin, map: "finance_transactions_transaction_reference_trgm_idx")
+  @@index([receiptNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "finance_transactions_receipt_number_trgm_idx")
+  @@index([purpose(ops: raw("gin_trgm_ops"))], type: Gin, map: "finance_transactions_purpose_trgm_idx")
   @@map("finance_transactions")
 }
 
@@ -502,6 +526,21 @@ model InstitutionCustomRole {
   @@unique([institutionId, name])
   @@index([institutionId])
   @@map("institution_custom_roles")
+}
+
+model InstitutionSystemRoleDefinition {
+  id            String      @id @default(uuid()) @db.Uuid
+  institutionId String      @map("institution_id") @db.Uuid
+  institution   Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  roleKey       String      @map("role_key")
+  displayName   String      @map("display_name")
+  enabled       Boolean     @default(true)
+  createdAt     DateTime    @default(now()) @map("created_at")
+  updatedAt     DateTime    @updatedAt @map("updated_at")
+
+  @@unique([institutionId, roleKey])
+  @@unique([institutionId, displayName])
+  @@map("institution_system_role_definitions")
 }
 
 model User {

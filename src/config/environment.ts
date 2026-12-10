@@ -1,5 +1,5 @@
 import { plainToInstance } from 'class-transformer';
-import { IsEmail, IsInt, IsOptional, IsString, IsUrl, Max, Min, validateSync } from 'class-validator';
+import { IsEmail, IsInt, IsOptional, IsString, IsUrl, Min, validateSync } from 'class-validator';
 
 class EnvironmentVariables {
   @IsString() NODE_ENV = 'development';

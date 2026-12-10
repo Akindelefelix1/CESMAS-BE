@@ -129,7 +129,7 @@ export class FinanceService {
     return record.receiptData;
   }
 
-  private async nextInvoiceNumber(institutionId: string) { return `INV-${new Date().getUTCFullYear()}-${randomBytes(5).toString('hex').toUpperCase()}`; }
+  private async nextInvoiceNumber() { return `INV-${new Date().getUTCFullYear()}-${randomBytes(8).toString('hex').toUpperCase()}`; }
   async createInvoice(userId: string, body: Record<string, unknown>) {
     const actor = await this.actor(userId, 'create');
     const studentNumber = typeof body.studentNumber === 'string' ? body.studentNumber.trim() : '';
@@ -141,7 +141,7 @@ export class FinanceService {
     if (!student) throw new NotFoundException('Student was not found in this institution.');
     const dueDate = typeof body.dueDate === 'string' && body.dueDate ? new Date(`${body.dueDate}T00:00:00.000Z`) : null;
     if (dueDate && Number.isNaN(dueDate.getTime())) throw new BadRequestException('Enter a valid invoice due date.');
-    const invoiceNumber = await this.nextInvoiceNumber(actor.institutionId);
+    const invoiceNumber = await this.nextInvoiceNumber();
     const institution = await this.prisma.institution.findUnique({ where: { id: actor.institutionId }, select: { currency: true } });
     const currency = institution?.currency ?? 'NGN';
     if (typeof body.currency === 'string' && body.currency.trim().toUpperCase() !== currency.toUpperCase()) throw new BadRequestException('Invoices must use the institution currency.');

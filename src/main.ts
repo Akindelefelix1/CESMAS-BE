@@ -2,14 +2,18 @@ import { ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import type { RequestHandler } from 'express';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
-import { AuthService } from './auth/auth.service';
 
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create(AppModule, { bufferLogs: true });
-  await app.get(AuthService).bootstrapAdmin();
   const config = app.get(ConfigService);
+  const privateApiCache: RequestHandler = (_request, response, next) => {
+    response.setHeader('Cache-Control', 'private, no-store');
+    next();
+  };
+  app.use(privateApiCache);
   app.use(helmet());
   app.setGlobalPrefix('api/v1');
   app.enableCors({

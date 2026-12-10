@@ -285,7 +285,8 @@ export class AdmissionsService {
       if (current.feeStatus === 'PENDING' && status !== 'PAYMENT_REQUIRED') throw new ConflictException('The application fee must be paid before admissions review.');
       const application = await tx.admissionApplication.update({ where: { id: current.id }, data: { status }, include: { cycle: true } });
       if (status === 'ACCEPTED') {
-        const academicYear = new Intl.DateTimeFormat('en', { timeZone: 'Africa/Lagos', year: 'numeric' }).format(new Date());
+        const institution = await tx.institution.findUnique({ where: { id: actor.institutionId }, select: { timezone: true } });
+        const academicYear = new Intl.DateTimeFormat('en', { timeZone: institution?.timezone ?? 'Africa/Lagos', year: 'numeric' }).format(new Date());
         const studentNumber = `CES/${academicYear}/${randomBytes(10).toString('hex').toUpperCase()}`;
         const email = current.email.trim().toLowerCase();
         const existingStudent = await tx.student.findFirst({ where: { institutionId: actor.institutionId, email: { equals: email, mode: 'insensitive' } }, select: { id: true } });

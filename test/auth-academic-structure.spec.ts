@@ -53,7 +53,7 @@ describe('institution academic structure', () => {
 
     expect(prisma.institutionAcademicConfig.upsert).toHaveBeenCalledWith(expect.objectContaining({
       where: { institutionId },
-      update: { data: { ...existing, departments } },
+      update: { data: { ...existing, departments, teachingOptions: { lectureTitles: [], cohorts: [], locations: [] } } },
     }));
   });
 

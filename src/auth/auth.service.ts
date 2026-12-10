@@ -134,12 +134,16 @@ export class AuthService {
 
   async listInstitutionRoles(userId: string) {
     const actor = await this.requireInstitutionAdministrator(userId);
-    const [members, customRoles] = await Promise.all([
+    const [members, customRoles, definitions] = await Promise.all([
       this.prisma.user.findMany({ where: { institutionId: actor.institutionId }, select: { id: true, name: true, email: true, role: true, active: true }, orderBy: { name: 'asc' } }),
       this.prisma.institutionCustomRole.findMany({ where: { institutionId: actor.institutionId }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
+      this.prisma.institutionSystemRoleDefinition.findMany({ where: { institutionId: actor.institutionId }, select: { roleKey: true, displayName: true, enabled: true } }),
     ]);
-    const allRoles = [...institutionRoles.map((name) => ({ id: null, name, builtIn: true })), ...customRoles.map((role) => ({ ...role, builtIn: false }))];
-    return { roles: allRoles.map((role) => ({ ...role, users: members.filter((member) => member.role === role.name) })) };
+    const allRoles = [...institutionRoles.flatMap((key) => {
+      const definition = definitions.find((item) => item.roleKey === key);
+      return definition?.enabled === false ? [] : [{ id: `system:${key}`, key, name: definition?.displayName ?? key, builtIn: true }];
+    }), ...customRoles.map((role) => ({ ...role, key: role.name, builtIn: false }))];
+    return { roles: allRoles.map((role) => ({ ...role, users: members.filter((member) => member.role === role.key) })) };
   }
 
   async createInstitutionRole(userId: string, input: { name?: unknown }) {
@@ -158,6 +162,18 @@ export class AuthService {
   async renameInstitutionRole(userId: string, roleId: string, input: { name?: unknown }) {
     const actor = await this.requireInstitutionAdministrator(userId);
     const name = this.validateCustomRoleName(input?.name);
+    if (roleId.startsWith('system:')) {
+      const roleKey = roleId.slice('system:'.length);
+      if (!institutionRoles.includes(roleKey as typeof institutionRoles[number])) throw new BadRequestException('This system role cannot be renamed.');
+      await this.assertUniqueSystemRoleDisplayName(actor.institutionId, name, roleKey);
+      try {
+        await this.prisma.institutionSystemRoleDefinition.upsert({ where: { institutionId_roleKey: { institutionId: actor.institutionId, roleKey } }, create: { institutionId: actor.institutionId, roleKey, displayName: name }, update: { displayName: name, enabled: true } });
+        return { id: roleId, key: roleKey, name, builtIn: true };
+      } catch (error) {
+        if (this.isPrismaUniqueConstraint(error)) throw new ConflictException('A role with this name already exists.');
+        throw error;
+      }
+    }
     const current = await this.prisma.institutionCustomRole.findFirst({ where: { id: roleId, institutionId: actor.institutionId } });
     if (!current) throw new BadRequestException('Only custom roles can be renamed.');
     await this.assertUniqueCustomRoleName(actor.institutionId, name, roleId);
@@ -177,6 +193,20 @@ export class AuthService {
 
   async deleteInstitutionRole(userId: string, roleId: string) {
     const actor = await this.requireInstitutionAdministrator(userId);
+    if (roleId.startsWith('system:')) {
+      const roleKey = roleId.slice('system:'.length);
+      if (!institutionRoles.includes(roleKey as typeof institutionRoles[number]) || roleKey === 'Institution Administrator') throw new BadRequestException('The Institution Administrator role cannot be deleted.');
+      const [members, invitations] = await Promise.all([
+        this.prisma.user.count({ where: { institutionId: actor.institutionId, role: roleKey } }),
+        this.prisma.invitation.count({ where: { institutionId: actor.institutionId, role: roleKey, acceptedAt: null } }),
+      ]);
+      if (members || invitations) throw new ConflictException('Reassign all members and cancel pending invitations before deleting this role.');
+      await this.prisma.$transaction(async (tx) => {
+        await tx.institutionSystemRoleDefinition.upsert({ where: { institutionId_roleKey: { institutionId: actor.institutionId, roleKey } }, create: { institutionId: actor.institutionId, roleKey, displayName: roleKey, enabled: false }, update: { enabled: false } });
+        await tx.institutionRolePermission.deleteMany({ where: { institutionId: actor.institutionId, role: roleKey } });
+      });
+      return { success: true };
+    }
     const role = await this.prisma.institutionCustomRole.findFirst({ where: { id: roleId, institutionId: actor.institutionId } });
     if (!role) throw new BadRequestException('Only custom roles can be deleted.');
     const members = await this.prisma.user.count({ where: { institutionId: actor.institutionId, role: role.name } });
@@ -522,20 +552,33 @@ export class AuthService {
   }
 
   private async isKnownRole(institutionId: string, role: string): Promise<boolean> {
-    if (institutionRoles.includes(role as typeof institutionRoles[number])) return true;
+    if (institutionRoles.includes(role as typeof institutionRoles[number])) {
+      const definition = await this.prisma.institutionSystemRoleDefinition.findUnique({ where: { institutionId_roleKey: { institutionId, roleKey: role } }, select: { enabled: true } });
+      return definition?.enabled !== false;
+    }
     return Boolean(await this.prisma.institutionCustomRole.findUnique({ where: { institutionId_name: { institutionId, name: role } }, select: { id: true } }));
   }
 
   private async assertUniqueCustomRoleName(institutionId: string, name: string, excludeId?: string) {
-    if (institutionRoles.some((role) => role.toLocaleLowerCase() === name.toLocaleLowerCase())) throw new ConflictException('That name is reserved for a system role.');
+    const definitions = await this.prisma.institutionSystemRoleDefinition.findMany({ where: { institutionId }, select: { displayName: true } });
+    if (institutionRoles.some((role) => role.toLocaleLowerCase() === name.toLocaleLowerCase()) || definitions.some((role) => role.displayName.toLocaleLowerCase() === name.toLocaleLowerCase())) throw new ConflictException('That name is reserved for a system role.');
     const roles = await this.prisma.institutionCustomRole.findMany({ where: { institutionId }, select: { id: true, name: true } });
     if (roles.some((role) => role.id !== excludeId && role.name.toLocaleLowerCase() === name.toLocaleLowerCase())) throw new ConflictException('A role with this name already exists.');
   }
 
   private async isAssignableRole(institutionId: string, role: string): Promise<boolean> {
     const assignableBuiltIns = institutionRoles.filter((name) => !['Applicant', 'Student', 'Parent / Sponsor', 'Alumnus'].includes(name));
-    if (assignableBuiltIns.includes(role as typeof assignableBuiltIns[number])) return true;
+    if (assignableBuiltIns.includes(role as typeof assignableBuiltIns[number])) return this.isKnownRole(institutionId, role);
     return Boolean(await this.prisma.institutionCustomRole.findUnique({ where: { institutionId_name: { institutionId, name: role } }, select: { id: true } }));
+  }
+
+  private async assertUniqueSystemRoleDisplayName(institutionId: string, name: string, roleKey: string) {
+    if (institutionRoles.some((role) => role !== roleKey && role.toLocaleLowerCase() === name.toLocaleLowerCase())) throw new ConflictException('That name is reserved for another system role.');
+    const [definitions, customRoles] = await Promise.all([
+      this.prisma.institutionSystemRoleDefinition.findMany({ where: { institutionId, roleKey: { not: roleKey } }, select: { displayName: true } }),
+      this.prisma.institutionCustomRole.findMany({ where: { institutionId }, select: { name: true } }),
+    ]);
+    if (definitions.some((role) => role.displayName.toLocaleLowerCase() === name.toLocaleLowerCase()) || customRoles.some((role) => role.name.toLocaleLowerCase() === name.toLocaleLowerCase())) throw new ConflictException('A role with this name already exists.');
   }
 
   private isPrismaUniqueConstraint(error: unknown): boolean {
@@ -584,18 +627,12 @@ export class AuthService {
     return { success: true };
   }
 
-  async bootstrapAdmin() {
-    const email = this.config.get<string>('BOOTSTRAP_ADMIN_EMAIL');
-    const password = this.config.get<string>('BOOTSTRAP_ADMIN_PASSWORD');
-    if (!email || !password) return;
-    const key = email.trim().toLowerCase();
-    return;
-  }
-
   async onboardInstitution(input: OnboardInstitutionDto) {
     const slug = input.slug.trim().toLowerCase();
     const email = input.ownerEmail.trim().toLowerCase();
     const contactEmail = input.contactEmail.trim().toLowerCase();
+    try { new Intl.DateTimeFormat('en', { timeZone: input.timezone }).format(new Date()); }
+    catch { throw new BadRequestException('Choose a valid institution timezone.'); }
     if (isDisposableEmail(email) || isDisposableEmail(contactEmail)) {
       throw new BadRequestException('Disposable email addresses are not allowed for institution onboarding.');
     }

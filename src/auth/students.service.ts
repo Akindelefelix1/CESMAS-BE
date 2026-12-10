@@ -123,7 +123,8 @@ export class StudentsService {
   async create(userId: string, input: Record<string, unknown>) {
     const actor = await this.actor(userId, 'create');
     const data = await this.profileData(input, true); await this.validateProgramme(actor.institutionId, String(data.programme));
-    const academicYear = new Intl.DateTimeFormat('en', { timeZone: 'Africa/Lagos', year: 'numeric' }).format(new Date());
+    const institution = await this.prisma.institution.findUnique({ where: { id: actor.institutionId }, select: { timezone: true } });
+    const academicYear = new Intl.DateTimeFormat('en', { timeZone: institution?.timezone ?? 'Africa/Lagos', year: 'numeric' }).format(new Date());
     const studentNumber = `CES/${academicYear}/${randomBytes(10).toString('hex').toUpperCase()}`;
     try { return this.normalize(await this.prisma.student.create({ data: { ...data, institutionId: actor.institutionId, studentNumber } as Prisma.StudentUncheckedCreateInput })); }
     catch (error) { return this.rethrowConflict(error); }
