@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { APP_INTERCEPTOR } from '@nestjs/core';
 import { JwtModule } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { AuthController } from './auth.controller';
@@ -32,11 +33,12 @@ import { AttendanceController } from './attendance.controller';
 import { AttendanceService } from './attendance.service';
 import { OfficeHoursController } from './office-hours.controller';
 import { OfficeHoursService } from './office-hours.service';
+import { AuditLogInterceptor } from './audit-log.interceptor';
 
 @Module({
   imports: [JwtModule.registerAsync({ global: true, inject: [ConfigService], useFactory: (config: ConfigService) => ({ secret: config.getOrThrow<string>('JWT_ACCESS_SECRET'), signOptions: { expiresIn: '15m' } }) })],
   controllers: [AuthController, AdmissionsController, StudentsController, RegistrationController, GradingController, AnnouncementsController, CalendarController, FinanceController, DefermentsController, CounsellingController, LibraryController, ReportsController, AttendanceController, OfficeHoursController],
-  providers: [AuthService, JwtAuthGuard, ApplicantAuthGuard, EmailService, AdmissionsService, StudentsService, RegistrationService, GradingService, AnnouncementsService, CalendarService, FinanceService, DefermentsService, CounsellingService, LibraryService, ReportsService, AttendanceService, OfficeHoursService],
+  providers: [AuthService, JwtAuthGuard, ApplicantAuthGuard, EmailService, AdmissionsService, StudentsService, RegistrationService, GradingService, AnnouncementsService, CalendarService, FinanceService, DefermentsService, CounsellingService, LibraryService, ReportsService, AttendanceService, OfficeHoursService, { provide: APP_INTERCEPTOR, useClass: AuditLogInterceptor }],
   exports: [AuthService],
 })
 export class AuthModule {}

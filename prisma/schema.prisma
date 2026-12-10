@@ -61,6 +61,7 @@ model Institution {
   attendanceSessions     AttendanceSession[]
   attendanceMarks        AttendanceMark[]
   announcements          Announcement[]
+  auditEvents             InstitutionAuditEvent[]
   calendarEvents         CalendarEvent[]
 
   @@map("institutions")
@@ -543,6 +544,32 @@ model InstitutionSystemRoleDefinition {
   @@map("institution_system_role_definitions")
 }
 
+model InstitutionAuditEvent {
+  id            String      @id @default(uuid()) @db.Uuid
+  institutionId String      @map("institution_id") @db.Uuid
+  institution   Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  actorId       String?     @map("actor_id") @db.Uuid
+  actorName     String      @map("actor_name")
+  actorEmail    String      @map("actor_email")
+  action        String
+  target        String
+  details       Json?
+  outcome       String
+  httpStatus    Int         @map("http_status")
+  ipAddress     String?     @map("ip_address")
+  userAgent     String?     @map("user_agent")
+  requestId     String?     @map("request_id")
+  createdAt     DateTime    @default(now()) @map("created_at")
+
+  @@index([institutionId, createdAt])
+  @@index([institutionId, outcome, createdAt])
+  @@index([institutionId, actorEmail, createdAt])
+  @@index([actorName(ops: raw("gin_trgm_ops"))], type: Gin, map: "institution_audit_events_actor_name_trgm_idx")
+  @@index([actorEmail(ops: raw("gin_trgm_ops"))], type: Gin, map: "institution_audit_events_actor_email_trgm_idx")
+  @@index([action(ops: raw("gin_trgm_ops"))], type: Gin, map: "institution_audit_events_action_trgm_idx")
+  @@index([target(ops: raw("gin_trgm_ops"))], type: Gin, map: "institution_audit_events_target_trgm_idx")
+  @@map("institution_audit_events")
+}
 model User {
   id               String       @id @default(uuid()) @db.Uuid
   institutionId    String       @map("institution_id") @db.Uuid

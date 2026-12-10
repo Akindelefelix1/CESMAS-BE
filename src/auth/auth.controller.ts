@@ -1,5 +1,6 @@
-import { Body, Controller, Delete, Get, Patch, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Header, Patch, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
+import type { Request } from 'express';
 import { AuthService } from './auth.service';
 import { LoginDto } from './login.dto';
 import { JwtAuthGuard } from './jwt-auth.guard';
@@ -13,7 +14,7 @@ import { UnsubscribeLoginAlertsDto, UpdateProfileDto } from './update-profile.dt
 export class AuthController {
   constructor(private readonly auth: AuthService) {}
 
-  @Post('login') login(@Body() dto: LoginDto) { return this.auth.login(dto.email, dto.password, dto.rememberMe === true); }
+  @Post('login') login(@Body() dto: LoginDto, @Req() request: Request) { return this.auth.login(dto.email, dto.password, dto.rememberMe === true, { ipAddress: request.ip, userAgent: request.header('user-agent'), requestId: request.header('x-request-id') }); }
   @Post('login-alerts/unsubscribe') unsubscribeLoginAlerts(@Body() dto: UnsubscribeLoginAlertsDto) { return this.auth.unsubscribeLoginAlerts(dto.token); }
   @Post('invitations/accept') acceptInstitutionInvitation(@Body() body: { token?: unknown; name?: unknown; password?: unknown }) { return this.auth.acceptInstitutionInvitation(body); }
   @Post('institutions') onboard(@Body() dto: OnboardInstitutionDto) { return this.auth.onboardInstitution(dto); }
@@ -25,6 +26,8 @@ export class AuthController {
   @UseGuards(JwtAuthGuard) @Get('institution-settings') institutionSettings(@Req() request: AuthenticatedRequest) { return this.auth.getInstitutionSettings(request.authUser.sub); }
   @UseGuards(JwtAuthGuard) @Patch('institution-settings') updateInstitutionSettings(@Req() request: AuthenticatedRequest, @Body() body: Record<string, unknown>) { return this.auth.updateInstitutionSettings(request.authUser.sub, body); }
   @UseGuards(JwtAuthGuard) @Get('access-policy') accessPolicy(@Req() request: AuthenticatedRequest) { return this.auth.getAccessPolicy(request.authUser.sub); }
+  @UseGuards(JwtAuthGuard) @Header('Cache-Control', 'no-store') @Get('audit-log') auditLog(@Req() request: AuthenticatedRequest, @Query('page') page?: string, @Query('pageSize') pageSize?: string, @Query('search') search?: string, @Query('outcome') outcome?: string) { return this.auth.listAuditEvents(request.authUser.sub, { page, pageSize, search, outcome }); }
+  @UseGuards(JwtAuthGuard) @Post('audit-log/export') recordAuditExport(@Req() request: AuthenticatedRequest) { return this.auth.authorizeAuditExport(request.authUser.sub); }
   @UseGuards(JwtAuthGuard) @Get('role-permissions') rolePermissions(@Req() request: AuthenticatedRequest, @Query('role') role: string) { return this.auth.getRolePermissions(request.authUser.sub, role); }
   @UseGuards(JwtAuthGuard) @Patch('role-permissions') updateRolePermissions(@Req() request: AuthenticatedRequest, @Body() body: { role?: unknown; modules?: unknown }) { return this.auth.updateRolePermissions(request.authUser.sub, body); }
   @UseGuards(JwtAuthGuard) @Get('institution-roles') institutionRoles(@Req() request: AuthenticatedRequest) { return this.auth.listInstitutionRoles(request.authUser.sub); }

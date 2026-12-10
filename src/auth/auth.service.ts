@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException, HttpExcepti
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import * as argon2 from 'argon2';
-import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import { PrismaService } from '../database/prisma.service';
 import type { OnboardInstitutionDto } from './onboard.dto';
 import type { ResendInstitutionVerificationDto, VerifyInstitutionEmailDto } from './verify-institution-email.dto';
@@ -21,7 +21,7 @@ export class AuthService {
     private readonly email: EmailService,
   ) {}
 
-  async login(email: string, password: string, rememberMe = false) {
+  async login(email: string, password: string, rememberMe = false, requestContext?: { ipAddress?: string | undefined; userAgent?: string | undefined; requestId?: string | undefined }) {
     const candidates = await this.prisma.user.findMany({
       where: {
         email: email.trim().toLowerCase(),
@@ -31,11 +31,26 @@ export class AuthService {
     });
     const matches = [];
     for (const candidate of candidates) if (await argon2.verify(candidate.passwordHash, password)) matches.push(candidate);
-    if (matches.length === 0) throw new UnauthorizedException('Invalid email or password');
+    if (matches.length === 0) {
+      if (candidates.length) await this.prisma.institutionAuditEvent.createMany({ data: candidates.map((candidate) => ({
+        id: randomUUID(), institutionId: candidate.institutionId, actorId: null, actorName: 'Unverified sign-in attempt', actorEmail: email.trim().toLowerCase(),
+        action: 'Failed sign-in attempt', target: email.trim().toLowerCase(), outcome: 'Blocked', httpStatus: 401,
+        ipAddress: requestContext?.ipAddress?.slice(0, 64) ?? null, userAgent: requestContext?.userAgent?.slice(0, 512) ?? null,
+        requestId: requestContext?.requestId?.slice(0, 120) ?? null,
+      })) }).catch((error: unknown) => this.logger.error(`Could not persist failed sign-in audit event: ${error instanceof Error ? error.message : 'unknown database error'}`));
+      throw new UnauthorizedException('Invalid email or password');
+    }
     if (matches.length > 1) throw new BadRequestException('This email and password match more than one institution account. Contact CESMAS support for help signing in.');
     const user = matches[0];
     if (!user) throw new UnauthorizedException('Invalid email or password');
     const session = await this.issue(user, rememberMe);
+    await this.prisma.institutionAuditEvent.create({ data: {
+      id: randomUUID(),
+      institutionId: user.institutionId, actorId: user.id, actorName: user.name, actorEmail: user.email,
+      action: 'Signed in', target: 'Institution account', outcome: 'Success', httpStatus: 200,
+      ipAddress: requestContext?.ipAddress?.slice(0, 64) ?? null, userAgent: requestContext?.userAgent?.slice(0, 512) ?? null,
+      requestId: requestContext?.requestId?.slice(0, 120) ?? null,
+    } }).catch((error: unknown) => this.logger.error(`Could not persist sign-in audit event: ${error instanceof Error ? error.message : 'unknown database error'}`));
     if (user.loginEmailAlerts) void this.sendLoginAlert(user.id, user.email, user.name, user.institution.name);
     return session;
   }
@@ -98,6 +113,34 @@ export class AuthService {
     if (!await this.isKnownRole(actor.institutionId, role)) throw new BadRequestException('Choose a valid institution role.');
     const saved = await this.prisma.institutionRolePermission.findMany({ where: { institutionId: actor.institutionId, role }, select: { modulePath: true, view: true, create: true, approve: true, export: true } });
     return { role, modules: effectivePermissions(role, saved) };
+  }
+
+  async listAuditEvents(userId: string, input: { page?: string | undefined; pageSize?: string | undefined; search?: string | undefined; outcome?: string | undefined }) {
+    const actor = await this.requireInstitutionAdministrator(userId);
+    const page = Math.max(1, Math.min(1_000_000, Number.parseInt(input.page ?? '1', 10) || 1));
+    const pageSize = Math.max(1, Math.min(100, Number.parseInt(input.pageSize ?? '10', 10) || 10));
+    const search = (input.search ?? '').trim().slice(0, 160);
+    const outcome = ['Success', 'Blocked', 'Failed'].includes(input.outcome ?? '') ? input.outcome : undefined;
+    const where = {
+      institutionId: actor.institutionId,
+      ...(outcome ? { outcome } : {}),
+      ...(search ? { OR: [
+        { actorName: { contains: search, mode: 'insensitive' as const } },
+        { actorEmail: { contains: search, mode: 'insensitive' as const } },
+        { action: { contains: search, mode: 'insensitive' as const } },
+        { target: { contains: search, mode: 'insensitive' as const } },
+      ] } : {}),
+    };
+    const [events, total] = await Promise.all([
+      this.prisma.institutionAuditEvent.findMany({ where, orderBy: { createdAt: 'desc' }, skip: (page - 1) * pageSize, take: pageSize, select: { id: true, actorName: true, actorEmail: true, action: true, target: true, details: true, outcome: true, httpStatus: true, ipAddress: true, userAgent: true, requestId: true, createdAt: true } }),
+      this.prisma.institutionAuditEvent.count({ where }),
+    ]);
+    return { events, total, page, pageSize, pages: Math.ceil(total / pageSize) };
+  }
+
+  async authorizeAuditExport(userId: string) {
+    await this.requireInstitutionAdministrator(userId);
+    return { success: true };
   }
 
   async updateRolePermissions(userId: string, input: { role?: unknown; modules?: unknown }) {

@@ -13,12 +13,13 @@ describe('institution role permissions', () => {
     institutionRolePermission: { findMany: jest.fn(), findUnique: jest.fn(), deleteMany: jest.fn(), createMany: jest.fn(), updateMany: jest.fn() },
     institutionAcademicConfig: { findUnique: jest.fn(), upsert: jest.fn() },
     institutionCustomRole: { findUnique: jest.fn(), findMany: jest.fn(), findFirst: jest.fn(), create: jest.fn(), update: jest.fn(), delete: jest.fn() },
+    institutionSystemRoleDefinition: { findMany: jest.fn(), findUnique: jest.fn(), upsert: jest.fn() },
     invitation: { findFirst: jest.fn(), findMany: jest.fn(), count: jest.fn(), create: jest.fn(), delete: jest.fn(), deleteMany: jest.fn(), updateMany: jest.fn() },
     $transaction: jest.fn(),
   };
   const email = { sendInstitutionInvitation: jest.fn().mockResolvedValue(undefined) };
   const auth = new AuthService(prisma as unknown as PrismaService, {} as JwtService, {} as ConfigService, email as unknown as EmailService);
-  beforeEach(() => { jest.clearAllMocks(); prisma.institutionRolePermission.findMany.mockResolvedValue([]); prisma.institutionRolePermission.findUnique.mockResolvedValue(null); prisma.institutionCustomRole.findMany.mockResolvedValue([]); prisma.$transaction.mockImplementation((callback) => callback(prisma)); });
+  beforeEach(() => { jest.clearAllMocks(); prisma.institutionRolePermission.findMany.mockResolvedValue([]); prisma.institutionRolePermission.findUnique.mockResolvedValue(null); prisma.institutionCustomRole.findMany.mockResolvedValue([]); prisma.institutionSystemRoleDefinition.findMany.mockResolvedValue([]); prisma.institutionSystemRoleDefinition.findUnique.mockResolvedValue(null); prisma.$transaction.mockImplementation((callback) => callback(prisma)); });
 
   it('returns persisted permissions for the active account role', async () => {
     prisma.user.findUnique.mockResolvedValue({ institutionId: 'institution-1', active: true, role: 'Class Tutor' });
@@ -52,6 +53,31 @@ describe('institution role permissions', () => {
     const result = await auth.listInstitutionRoles('admin-1');
     expect(result.roles.find((item) => item.name === 'Student Affairs Officer')).toMatchObject({ builtIn: false, users: [{ id: 'member-1' }] });
     expect(result.roles.find((item) => item.name === 'Class Tutor')).toMatchObject({ builtIn: true, users: [] });
+  });
+
+  it('uses institution display names for built-in roles and omits retired roles', async () => {
+    prisma.user.findUnique.mockResolvedValue({ institutionId: 'institution-1', active: true, role: 'Institution Administrator' });
+    prisma.user.findMany.mockResolvedValue([]);
+    prisma.institutionCustomRole.findMany.mockResolvedValue([]);
+    prisma.institutionSystemRoleDefinition.findMany.mockResolvedValue([
+      { roleKey: 'Lecturer', displayName: 'Academic Staff', enabled: true },
+      { roleKey: 'Dean', displayName: 'Dean', enabled: false },
+    ]);
+    const result = await auth.listInstitutionRoles('admin-1');
+    expect(result.roles.find((item) => item.key === 'Lecturer')).toMatchObject({ name: 'Academic Staff', id: 'system:Lecturer', builtIn: true });
+    expect(result.roles.some((item) => item.key === 'Dean')).toBe(false);
+  });
+
+  it('renames a built-in role label while preserving its canonical key', async () => {
+    prisma.user.findUnique.mockResolvedValue({ id: 'admin-1', institutionId: 'institution-1', active: true, role: 'Institution Administrator' });
+    prisma.institutionSystemRoleDefinition.findMany.mockResolvedValue([]);
+    prisma.institutionCustomRole.findMany.mockResolvedValue([]);
+    prisma.institutionSystemRoleDefinition.upsert.mockResolvedValue({});
+    await expect(auth.renameInstitutionRole('admin-1', 'system:Lecturer', { name: 'Academic Staff' })).resolves.toMatchObject({ key: 'Lecturer', name: 'Academic Staff', builtIn: true });
+    expect(prisma.institutionSystemRoleDefinition.upsert).toHaveBeenCalledWith(expect.objectContaining({
+      where: { institutionId_roleKey: { institutionId: 'institution-1', roleKey: 'Lecturer' } },
+      create: { institutionId: 'institution-1', roleKey: 'Lecturer', displayName: 'Academic Staff' },
+    }));
   });
 
   it('creates custom roles for the active institution and reserves built-in role names', async () => {

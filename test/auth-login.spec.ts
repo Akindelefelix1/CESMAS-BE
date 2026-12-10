@@ -15,6 +15,10 @@ describe('institution administrator login', () => {
       update: jest.fn().mockResolvedValue({}),
       updateMany: jest.fn(),
     },
+    institutionAuditEvent: {
+      create: jest.fn().mockResolvedValue({}),
+      createMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
   };
   const jwt = { signAsync: jest.fn().mockResolvedValue('signed-token') };
   const email = { sendLoginAlert: jest.fn().mockResolvedValue(undefined) };
@@ -26,6 +30,7 @@ describe('institution administrator login', () => {
   async function makeUser(id: string, password: string, slug: string) {
     return {
       id,
+      institutionId: `institution-${id}`,
       email: 'admin@example.edu',
       name: 'Example Administrator',
       role: 'Institution Administrator',
@@ -52,6 +57,8 @@ describe('institution administrator login', () => {
     prisma.user.update.mockResolvedValue({});
     jwt.signAsync.mockResolvedValue('signed-token');
     email.sendLoginAlert.mockResolvedValue(undefined);
+    prisma.institutionAuditEvent.create.mockResolvedValue({});
+    prisma.institutionAuditEvent.createMany.mockResolvedValue({ count: 1 });
   });
 
   it('checks all active accounts with the same email and signs into the matching institution', async () => {
@@ -60,6 +67,7 @@ describe('institution administrator login', () => {
     const session = await auth.login(' ADMIN@example.edu ', 'second-account-password');
 
     expect(session.user.id).toBe(secondUser.id);
+    expect(prisma.institutionAuditEvent.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ institutionId: secondUser.institutionId, actorId: secondUser.id, action: 'Signed in', outcome: 'Success' }) }));
     expect(prisma.user.update).toHaveBeenCalledWith(expect.objectContaining({ where: { id: secondUser.id } }));
     expect(email.sendLoginAlert).toHaveBeenCalledWith(secondUser.email, secondUser.name, secondUser.institution.name, expect.stringMatching(/^user-two\./));
   });
@@ -83,6 +91,14 @@ describe('institution administrator login', () => {
     expect(prisma.user.findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: { email: secondUser.email, active: true },
     }));
+  });
+
+  it('records failed credentials against matching institution accounts', async () => {
+    prisma.user.findMany.mockResolvedValue([secondUser]);
+
+    await expect(auth.login(secondUser.email, 'incorrect-password', false, { ipAddress: '127.0.0.1' })).rejects.toThrow('Invalid email or password');
+
+    expect(prisma.institutionAuditEvent.createMany).toHaveBeenCalledWith(expect.objectContaining({ data: [expect.objectContaining({ institutionId: secondUser.institutionId, actorId: null, action: 'Failed sign-in attempt', outcome: 'Blocked', httpStatus: 401, ipAddress: '127.0.0.1' })] }));
   });
 
   it('issues a thirty day rotating refresh token when remember me is selected', async () => {
