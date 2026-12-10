@@ -82,6 +82,17 @@ Counselling categories and requests are stored in tenant-scoped Postgres tables.
 - `POST /api/v1/library` adds an HTTP or HTTPS learning link to an existing institution programme. The creating user is recorded by the API.
 - `DELETE /api/v1/library/:id` removes a resource within the signed-in institution and requires library approval permission.
 
+### Reports and analytics
+
+- `GET /api/v1/reports/areas` returns report areas, source availability, and effective capabilities for the signed-in role.
+- `GET /api/v1/reports/sessions` returns the institution's configured and recorded academic sessions.
+- `GET /api/v1/reports/analytics?area=Enrolment&session=2026%2F2027` returns tenant-scoped live metrics and chart points for connected academic, finance, admissions, results, registration, library, communication, and student-services data.
+- `GET /api/v1/reports?page=1&pageSize=20&search=` lists tenant-scoped generated report snapshots.
+- `POST /api/v1/reports` generates and saves a report snapshot for an available area and session.
+- `GET /api/v1/reports/:id` reads a saved snapshot; `DELETE /api/v1/reports/:id` removes one with report approval permission.
+
+Staff reporting is managed by Cephas HR. Attendance and research reporting are marked unavailable until their records are connected to the CESMAS data source. Apply the `institution_reports` migration before deploying the API.
+
 Library resources are stored in Postgres. Librarians can view, add, and remove resources by default; Research Officers can view and add resources. Institution administrators retain full access.
 
 Deferment requests are stored in Postgres. Admission deferment is available while the student's record is pending clearance; course and examination requests require the requested course or examination name. The committed migration is applied by the Render start command.

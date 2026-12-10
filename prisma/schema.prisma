@@ -47,6 +47,7 @@ model Institution {
   counsellingCategories  CounsellingCategory[]
   counsellingRequests    CounsellingRequest[]
   libraryResources      LibraryResource[]
+  reports               InstitutionReport[]
   courseOfferings        CourseOffering[]
   courseRegistrations    CourseRegistration[]
   gradingSchemes         GradingScheme[]
@@ -298,6 +299,24 @@ model LibraryResource {
   @@index([institutionId, createdAt])
   @@unique([institutionId, sourceId])
   @@map("library_resources")
+}
+
+model InstitutionReport {
+  id              String      @id @default(uuid()) @db.Uuid
+  institutionId   String      @map("institution_id") @db.Uuid
+  institution     Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  name            String
+  area            String
+  academicSession String      @map("academic_session")
+  snapshot        Json
+  status          String      @default("READY")
+  createdById     String      @map("created_by_id") @db.Uuid
+  createdByName   String      @map("created_by_name")
+  createdAt       DateTime    @default(now()) @map("created_at")
+
+  @@index([institutionId, createdAt])
+  @@index([institutionId, area, academicSession])
+  @@map("institution_reports")
 }
 
 model FinanceInvoice {
