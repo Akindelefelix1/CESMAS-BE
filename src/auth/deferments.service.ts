@@ -160,12 +160,18 @@ export class DefermentsService {
     const adminNote = typeof input.adminNote === 'string' ? input.adminNote.trim() : '';
     if (adminNote.length > 1000) throw new BadRequestException('Review note must be 1,000 characters or fewer.');
     if (decision === 'DECLINED' && adminNote.length < 5) throw new BadRequestException('Add a short explanation when declining a request.');
-    const existing = await this.prisma.studentDefermentRequest.findFirst({ where: { id, institutionId: actor.institutionId }, select: { id: true, status: true } });
+    const existing = await this.prisma.studentDefermentRequest.findFirst({ where: { id, institutionId: actor.institutionId }, select: { id: true, studentId: true, status: true, type: true, requestedSession: true } });
     if (!existing) throw new NotFoundException('Deferment request not found.');
     if (existing.status !== 'PENDING') throw new ConflictException('This deferment request has already been reviewed.');
-    const updated = await this.prisma.studentDefermentRequest.updateMany({ where: { id, institutionId: actor.institutionId, status: 'PENDING' }, data: { status: decision, requestKey: null, reviewedById: actor.id, reviewedByName: actor.name, reviewedAt: new Date(), adminNote: adminNote || null } });
-    if (!updated.count) throw new ConflictException('This deferment request has already been reviewed.');
-    const record = await this.prisma.studentDefermentRequest.findFirst({ where: { id, institutionId: actor.institutionId }, include: { student: { select: { studentNumber: true, name: true, programme: true } } } });
+    const record = await this.prisma.$transaction(async (tx) => {
+      const updated = await tx.studentDefermentRequest.updateMany({ where: { id, institutionId: actor.institutionId, status: 'PENDING' }, data: { status: decision, requestKey: null, reviewedById: actor.id, reviewedByName: actor.name, reviewedAt: new Date(), adminNote: adminNote || null } });
+      if (!updated.count) throw new ConflictException('This deferment request has already been reviewed.');
+      if (decision === 'APPROVED' && existing.type === 'Admission') {
+        const studentUpdated = await tx.student.updateMany({ where: { id: existing.studentId, institutionId: actor.institutionId, status: 'PENDING' }, data: { entrySession: existing.requestedSession } });
+        if (!studentUpdated.count) throw new ConflictException('The student admission status changed. Refresh the request before approving it.');
+      }
+      return tx.studentDefermentRequest.findFirst({ where: { id, institutionId: actor.institutionId }, include: { student: { select: { studentNumber: true, name: true, programme: true } } } });
+    });
     if (!record) throw new NotFoundException('Deferment request not found.');
     return this.serialize(record);
   }

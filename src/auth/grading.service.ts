@@ -178,7 +178,10 @@ export class GradingService {
       const assignment = rows.find((item) => item && typeof item === 'object' && (item as Record<string, unknown>).tutorUserId === actor.id) as Record<string, unknown> | undefined;
       if (!Array.isArray(assignment?.programmes) || !assignment.programmes.includes(offering.programme)) throw new ForbiddenException('This programme is outside your tutor assignment.');
     }
-    const records = await this.prisma.courseGradeRecord.findMany({ where: { institutionId: actor.institutionId, offeringId, ...(actor.role === 'Student' ? { studentId: { in: offering.registrations.map((row) => row.studentId) } } : {}) } });
+    // Student-facing gradebook reads must never expose results before the full
+    // approval chain has released them. Hiding pending rows in the UI is not
+    // sufficient because this endpoint is directly accessible to the client.
+    const records = await this.prisma.courseGradeRecord.findMany({ where: { institutionId: actor.institutionId, offeringId, ...(actor.role === 'Student' ? { studentId: { in: offering.registrations.map((row) => row.studentId) }, status: 'APPROVED' } : {}) } });
     const policy = await this.prisma.resultApprovalPolicy.findUnique({ where: { institutionId: actor.institutionId }, select: { roles: true } });
     return { offering: { id: offering.id, code: offering.code, title: offering.title, programme: offering.programme, academicSession: offering.academicSession, semester: offering.semester, credits: offering.credits }, students: offering.registrations.map((row) => { const record = records.find((item) => item.studentId === row.studentId); return { studentId: row.student.studentNumber, studentName: row.student.name, programme: row.student.programme, scores: record?.scores ?? {}, status: record?.status ?? 'DRAFT', approvalPolicy: record?.approvalPolicy ?? policy?.roles ?? [], approvals: record?.approvals ?? [], updatedAt: record?.updatedAt ?? null, updatedBy: record?.updatedBy ?? null }; }) };
   }

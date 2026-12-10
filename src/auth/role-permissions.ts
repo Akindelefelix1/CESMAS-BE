@@ -22,13 +22,13 @@ const visiblePaths: Partial<Record<InstitutionRole, string[]>> = {
   'Vice Chancellor': ['/', '/calendar', '/students', '/academics', '/admissions', '/finance', '/hr', '/research', '/quality', '/reports', '/communication'],
   Dean: ['/', '/calendar', '/students', '/academics', '/teaching-staff', '/registration', '/teaching', '/attendance', '/examinations', '/grading', '/results', '/quality', '/reports', '/communication'],
   HOD: ['/', '/calendar', '/students', '/academics', '/teaching-staff', '/registration', '/teaching', '/attendance', '/examinations', '/grading', '/results', '/office-hours', '/communication'],
-  'Class Tutor': ['/', '/calendar', '/students', '/academics', '/teaching-staff', '/registration', '/teaching', '/attendance', '/examinations', '/grading', '/communication'],
+  'Class Tutor': ['/', '/calendar', '/students', '/academics', '/teaching-staff', '/registration', '/teaching', '/attendance', '/examinations', '/grading', '/office-hours', '/communication'],
   Lecturer: ['/', '/calendar', '/academics', '/teaching-staff', '/registration', '/teaching', '/attendance', '/examinations', '/grading', '/results', '/office-hours', '/communication'],
   'Course Adviser': ['/', '/calendar', '/students', '/academics', '/registration', '/teaching', '/examinations', '/grading', '/results', '/office-hours', '/communication'],
   'Finance Officer': ['/', '/calendar', '/finance', '/reports', '/communication'], Bursar: ['/', '/calendar', '/finance', '/reports', '/communication'],
   'HR Officer': ['/', '/calendar', '/hr', '/reports', '/communication'], Librarian: ['/', '/calendar', '/library', '/teaching', '/communication'],
   'Research Officer': ['/', '/calendar', '/research', '/library', '/reports', '/communication'], 'QA Officer': ['/', '/calendar', '/quality', '/academics', '/results', '/reports', '/communication'],
-  Applicant: ['/', '/calendar', '/my-application'], Student: ['/', '/calendar', '/my-application', '/academics', '/registration', '/teaching', '/attendance', '/examinations', '/grading', '/results', '/deferments', '/counselling', '/library', '/communication'],
+  Applicant: ['/', '/calendar', '/my-application'], Student: ['/', '/calendar', '/my-application', '/academics', '/registration', '/teaching', '/attendance', '/examinations', '/grading', '/results', '/deferments', '/counselling', '/office-hours', '/library', '/communication'],
   'Parent / Sponsor': ['/', '/calendar', '/results', '/communication'], Alumnus: ['/', '/calendar', '/results', '/library', '/communication'],
 };
 const createPaths: Partial<Record<InstitutionRole, string[]>> = {
@@ -36,10 +36,10 @@ const createPaths: Partial<Record<InstitutionRole, string[]>> = {
   Registrar: ['/admissions', '/students', '/academics', '/teaching-staff', '/registration', '/attendance', '/examinations', '/results', '/grading', '/reports', '/administration', '/communication', '/calendar'],
   'Vice Chancellor': ['/communication'],
   Dean: ['/academics', '/teaching-staff', '/teaching', '/attendance', '/examinations', '/grading', '/communication'],
-  HOD: ['/academics', '/teaching-staff', '/teaching', '/attendance', '/examinations', '/grading', '/communication'],
-  'Class Tutor': ['/teaching-staff', '/teaching', '/attendance', '/grading', '/calendar'], Lecturer: ['/attendance', '/grading'],
-  'Course Adviser': ['/registration', '/teaching'], 'Finance Officer': ['/finance'], Bursar: ['/finance'],
-  'HR Officer': ['/hr', '/communication'], Librarian: ['/library'], 'Research Officer': ['/research', '/library'], 'QA Officer': ['/quality', '/results'], Student: ['/deferments', '/counselling'],
+  HOD: ['/academics', '/teaching-staff', '/teaching', '/attendance', '/examinations', '/grading', '/office-hours', '/communication'],
+  'Class Tutor': ['/teaching-staff', '/teaching', '/attendance', '/grading', '/office-hours', '/calendar'], Lecturer: ['/attendance', '/grading', '/office-hours'],
+  'Course Adviser': ['/registration', '/teaching', '/office-hours'], Student: ['/deferments', '/counselling', '/office-hours'], 'Finance Officer': ['/finance'], Bursar: ['/finance'],
+  'HR Officer': ['/hr', '/communication'], Librarian: ['/library'], 'Research Officer': ['/research', '/library'], 'QA Officer': ['/quality', '/results'],
 };
 const approvePaths: Partial<Record<InstitutionRole, string[]>> = {
   'Institution Administrator': systemModules.map((item) => item.path), Registrar: ['/admissions', '/registration', '/attendance', '/examinations', '/results', '/grading', '/finance', '/administration', '/calendar'], Librarian: ['/library'],

@@ -46,6 +46,8 @@ model Institution {
   defermentRequests      StudentDefermentRequest[]
   counsellingCategories  CounsellingCategory[]
   counsellingRequests    CounsellingRequest[]
+  officeHourSlots        OfficeHourSlot[]
+  officeHourBookings     OfficeHourBooking[]
   libraryResources      LibraryResource[]
   reports               InstitutionReport[]
   courseOfferings        CourseOffering[]
@@ -208,6 +210,7 @@ model Student {
   attendanceMarks              AttendanceMark[]
   defermentRequests            StudentDefermentRequest[]
   counsellingRequests          CounsellingRequest[]
+  officeHourBookings          OfficeHourBooking[]
 
   @@unique([institutionId, studentNumber])
   @@unique([institutionId, email])
@@ -515,6 +518,7 @@ model User {
   invitationsSent   Invitation[] @relation("Inviter")
   attendanceSessions AttendanceSession[] @relation("AttendanceCreator")
   attendanceMarks AttendanceMark[] @relation("AttendanceMarker")
+  officeHourSlots OfficeHourSlot[]
   createdAt        DateTime     @default(now()) @map("created_at")
   updatedAt        DateTime     @updatedAt @map("updated_at")
 
@@ -522,6 +526,47 @@ model User {
   @@index([institutionId])
   @@index([email])
   @@map("users")
+}
+
+model OfficeHourSlot {
+  id            String               @id @default(uuid()) @db.Uuid
+  institutionId String               @map("institution_id") @db.Uuid
+  institution   Institution          @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  staffUserId   String               @map("staff_user_id") @db.Uuid
+  staff         User                 @relation(fields: [staffUserId], references: [id], onDelete: Cascade)
+  course        String               @default("")
+  date          DateTime             @db.Date
+  startTime     String               @map("start_time")
+  endTime       String               @map("end_time")
+  location      String               @default("")
+  mode          String               @default("In person")
+  meetingLink   String?              @map("meeting_link")
+  status        String               @default("OPEN")
+  createdAt     DateTime             @default(now()) @map("created_at")
+  updatedAt     DateTime             @updatedAt @map("updated_at")
+  bookings      OfficeHourBooking[]
+
+  @@index([institutionId, date, status])
+  @@index([institutionId, staffUserId, date])
+  @@map("office_hour_slots")
+}
+
+model OfficeHourBooking {
+  id            String         @id @default(uuid()) @db.Uuid
+  institutionId String         @map("institution_id") @db.Uuid
+  institution   Institution    @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  slotId        String         @map("slot_id") @db.Uuid
+  slot          OfficeHourSlot @relation(fields: [slotId], references: [id], onDelete: Cascade)
+  studentId     String         @map("student_id") @db.Uuid
+  student       Student        @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  status        String         @default("CONFIRMED")
+  note          String         @default("") @db.Text
+  bookedAt      DateTime       @default(now()) @map("booked_at")
+  cancelledAt   DateTime?      @map("cancelled_at")
+
+  @@index([institutionId, studentId, status])
+  @@index([slotId, status])
+  @@map("office_hour_bookings")
 }
 
 model Announcement {
