@@ -24,11 +24,13 @@ import { DefermentsController } from './deferments.controller';
 import { DefermentsService } from './deferments.service';
 import { CounsellingController } from './counselling.controller';
 import { CounsellingService } from './counselling.service';
+import { LibraryController } from './library.controller';
+import { LibraryService } from './library.service';
 
 @Module({
   imports: [JwtModule.registerAsync({ global: true, inject: [ConfigService], useFactory: (config: ConfigService) => ({ secret: config.getOrThrow<string>('JWT_ACCESS_SECRET'), signOptions: { expiresIn: '15m' } }) })],
-  controllers: [AuthController, AdmissionsController, StudentsController, RegistrationController, GradingController, AnnouncementsController, CalendarController, FinanceController, DefermentsController, CounsellingController],
-  providers: [AuthService, JwtAuthGuard, ApplicantAuthGuard, EmailService, AdmissionsService, StudentsService, RegistrationService, GradingService, AnnouncementsService, CalendarService, FinanceService, DefermentsService, CounsellingService],
+  controllers: [AuthController, AdmissionsController, StudentsController, RegistrationController, GradingController, AnnouncementsController, CalendarController, FinanceController, DefermentsController, CounsellingController, LibraryController],
+  providers: [AuthService, JwtAuthGuard, ApplicantAuthGuard, EmailService, AdmissionsService, StudentsService, RegistrationService, GradingService, AnnouncementsService, CalendarService, FinanceService, DefermentsService, CounsellingService, LibraryService],
   exports: [AuthService],
 })
 export class AuthModule {}

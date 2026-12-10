@@ -28,7 +28,7 @@ const visiblePaths: Partial<Record<InstitutionRole, string[]>> = {
   'Finance Officer': ['/', '/calendar', '/finance', '/reports', '/communication'], Bursar: ['/', '/calendar', '/finance', '/reports', '/communication'],
   'HR Officer': ['/', '/calendar', '/hr', '/reports', '/communication'], Librarian: ['/', '/calendar', '/library', '/teaching', '/communication'],
   'Research Officer': ['/', '/calendar', '/research', '/library', '/reports', '/communication'], 'QA Officer': ['/', '/calendar', '/quality', '/academics', '/results', '/reports', '/communication'],
-  Applicant: ['/', '/calendar', '/my-application'], Student: ['/', '/calendar', '/my-application', '/academics', '/registration', '/teaching', '/attendance', '/examinations', '/grading', '/results', '/deferments', '/counselling', '/communication'],
+  Applicant: ['/', '/calendar', '/my-application'], Student: ['/', '/calendar', '/my-application', '/academics', '/registration', '/teaching', '/attendance', '/examinations', '/grading', '/results', '/deferments', '/counselling', '/library', '/communication'],
   'Parent / Sponsor': ['/', '/calendar', '/results', '/communication'], Alumnus: ['/', '/calendar', '/results', '/library', '/communication'],
 };
 const createPaths: Partial<Record<InstitutionRole, string[]>> = {
@@ -42,7 +42,7 @@ const createPaths: Partial<Record<InstitutionRole, string[]>> = {
   'HR Officer': ['/hr', '/communication'], Librarian: ['/library'], 'Research Officer': ['/research', '/library'], 'QA Officer': ['/quality', '/results'], Student: ['/deferments', '/counselling'],
 };
 const approvePaths: Partial<Record<InstitutionRole, string[]>> = {
-  'Institution Administrator': systemModules.map((item) => item.path), Registrar: ['/admissions', '/registration', '/attendance', '/examinations', '/results', '/grading', '/finance', '/administration', '/calendar'],
+  'Institution Administrator': systemModules.map((item) => item.path), Registrar: ['/admissions', '/registration', '/attendance', '/examinations', '/results', '/grading', '/finance', '/administration', '/calendar'], Librarian: ['/library'],
   Dean: ['/registration', '/attendance', '/examinations', '/results', '/grading'], HOD: ['/registration', '/attendance', '/examinations', '/results', '/grading'], Lecturer: ['/grading'], 'Course Adviser': ['/registration', '/teaching'], Bursar: ['/finance'], 'QA Officer': ['/quality', '/results'],
 };
 const exportPaths: Partial<Record<InstitutionRole, string[]>> = {

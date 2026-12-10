@@ -76,6 +76,14 @@ Accepting an admission application creates a pending-clearance student record wi
 
 Counselling categories and requests are stored in tenant-scoped Postgres tables. Student users receive counselling view and request access by default; reviewer access is controlled by the institution's counselling module permissions.
 
+### E-Library
+
+- `GET /api/v1/library?page=1&pageSize=24&search=&programme=` returns tenant-scoped digital resources, institution programmes, catalogue summary counts, and effective create/delete capabilities.
+- `POST /api/v1/library` adds an HTTP or HTTPS learning link to an existing institution programme. The creating user is recorded by the API.
+- `DELETE /api/v1/library/:id` removes a resource within the signed-in institution and requires library approval permission.
+
+Library resources are stored in Postgres. Librarians can view, add, and remove resources by default; Research Officers can view and add resources. Institution administrators retain full access.
+
 Deferment requests are stored in Postgres. Admission deferment is available while the student's record is pending clearance; course and examination requests require the requested course or examination name. The committed migration is applied by the Render start command.
 
 ### Announcements

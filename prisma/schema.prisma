@@ -46,6 +46,7 @@ model Institution {
   defermentRequests      StudentDefermentRequest[]
   counsellingCategories  CounsellingCategory[]
   counsellingRequests    CounsellingRequest[]
+  libraryResources      LibraryResource[]
   courseOfferings        CourseOffering[]
   courseRegistrations    CourseRegistration[]
   gradingSchemes         GradingScheme[]
@@ -277,6 +278,26 @@ model CounsellingRequest {
   @@index([institutionId, status, submittedAt])
   @@index([institutionId, studentId, submittedAt])
   @@map("counselling_requests")
+}
+
+model LibraryResource {
+  id            String      @id @default(uuid()) @db.Uuid
+  institutionId String      @map("institution_id") @db.Uuid
+  institution   Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  title         String
+  url           String      @db.Text
+  programme     String
+  description   String      @default("") @db.Text
+  type          String      @default("LINK")
+  createdById   String      @map("created_by_id") @db.Uuid
+  createdByName String      @map("created_by_name")
+  sourceId      String?     @map("source_id")
+  createdAt     DateTime    @default(now()) @map("created_at")
+
+  @@index([institutionId, programme, createdAt])
+  @@index([institutionId, createdAt])
+  @@unique([institutionId, sourceId])
+  @@map("library_resources")
 }
 
 model FinanceInvoice {
