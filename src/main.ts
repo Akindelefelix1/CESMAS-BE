@@ -15,6 +15,7 @@ async function bootstrap(): Promise<void> {
   app.enableCors({
     origin: config.getOrThrow<string[]>('frontendOrigins'),
     credentials: true,
+    exposedHeaders: ['X-Cesmas-Cache-TTL'],
   });
   app.useGlobalPipes(
     new ValidationPipe({

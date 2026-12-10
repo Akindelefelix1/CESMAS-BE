@@ -192,6 +192,16 @@ export class AdmissionsService {
     return { cycles: cycles.map((cycle) => this.normalizeCycle(cycle)), applications: applications.map((application) => this.normalizeApplication(application)), programmes: [...new Set(programmes)].sort((a, b) => a.localeCompare(b)) };
   }
 
+  async dashboardSummary(userId: string, session: string) {
+    const actor = await this.actor(userId, 'view');
+    const normalizedSession = typeof session === 'string' && /^\d{4}\/\d{4}$/.test(session) && Number(session.slice(5)) === Number(session.slice(0, 4)) + 1 ? session : undefined;
+    const [applications, awaitingReview] = await Promise.all([
+      this.prisma.admissionApplication.count({ where: { institutionId: actor.institutionId, ...(normalizedSession ? { cycle: { is: { academicSession: normalizedSession } } } : {}) } }),
+      this.prisma.admissionApplication.count({ where: { institutionId: actor.institutionId, status: 'UNDER_REVIEW', ...(normalizedSession ? { cycle: { is: { academicSession: normalizedSession } } } : {}) } }),
+    ]);
+    return { session: normalizedSession ?? null, applications, awaitingReview };
+  }
+
   async pendingReviewCount(userId: string) {
     const actor = await this.actor(userId, 'view');
     const count = await this.prisma.admissionApplication.count({ where: { institutionId: actor.institutionId, status: 'UNDER_REVIEW' } });

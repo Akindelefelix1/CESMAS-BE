@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Headers, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Header, Headers, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
 import type { AuthenticatedRequest } from './authenticated-request';
@@ -12,6 +12,7 @@ export class AdmissionsController {
   constructor(private readonly admissions: AdmissionsService) {}
 
   @UseGuards(JwtAuthGuard) @Get() dashboard(@Req() request: AuthenticatedRequest) { return this.admissions.dashboard(request.authUser.sub); }
+  @UseGuards(JwtAuthGuard) @Get('summary') summary(@Req() request: AuthenticatedRequest, @Query('session') session: string, @Res({ passthrough: true }) response: Response) { response.setHeader('Cache-Control', 'no-store, private'); response.setHeader('X-Cesmas-Cache-TTL', '60'); return this.admissions.dashboardSummary(request.authUser.sub, session); }
   @UseGuards(JwtAuthGuard) @Get('pending-count') pendingCount(@Req() request: AuthenticatedRequest) { return this.admissions.pendingReviewCount(request.authUser.sub); }
   @UseGuards(JwtAuthGuard) @Get('search') search(@Req() request: AuthenticatedRequest, @Query('q') query: string) { return this.admissions.searchApplications(request.authUser.sub, query ?? ''); }
   @UseGuards(JwtAuthGuard) @Post('cycles') createCycle(@Req() request: AuthenticatedRequest, @Body() body: Record<string, unknown>) { return this.admissions.createCycle(request.authUser.sub, body); }
