@@ -60,6 +60,14 @@ Admission cycles and applications are stored in Postgres and isolated by institu
 
 Accepting an admission application creates a pending-clearance student record with the applicant's verified email, phone, programme, and entry session. Existing student records with that institutional email are reused. The course-registration migration also backfills previously accepted applications that do not yet have a student record.
 
+### Deferment requests
+
+- `GET /api/v1/deferments?page=1&pageSize=20&search=&status=` returns tenant-scoped, paginated requests and summary counts. Student users see only requests for the student record linked to their signed-in email; authorised reviewers see institution requests.
+- `POST /api/v1/deferments` creates an admission, semester, course, or examination deferment request. The API derives the student identity from the signed-in account, validates the requested session and reason, and prevents duplicate pending requests.
+- `PATCH /api/v1/deferments/:id/review` records an `Approved` or `Declined` decision and optional administrator note. The decision is tenant-scoped, requires review permission, and can only be recorded once.
+
+Deferment requests are stored in Postgres. Admission deferment is available while the student's record is pending clearance; course and examination requests require the requested course or examination name. The committed migration is applied by the Render start command.
+
 ### Announcements
 
 - `GET /api/v1/announcements/options` — returns available audiences, academic departments, channel availability, and the current user's create permission.

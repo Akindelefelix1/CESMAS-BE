@@ -43,6 +43,7 @@ model Institution {
   financeInvoices        FinanceInvoice[]
   financeTransactions    FinanceTransaction[]
   students               Student[]
+  defermentRequests      StudentDefermentRequest[]
   courseOfferings        CourseOffering[]
   courseRegistrations    CourseRegistration[]
   gradingSchemes         GradingScheme[]
@@ -198,12 +199,38 @@ model Student {
   financeInvoices              FinanceInvoice[]
   financeTransactions          FinanceTransaction[]
   courseGradeRecords           CourseGradeRecord[]
+  defermentRequests            StudentDefermentRequest[]
 
   @@unique([institutionId, studentNumber])
   @@unique([institutionId, email])
   @@index([institutionId, status, name])
   @@index([institutionId, programme, level])
   @@map("students")
+}
+
+model StudentDefermentRequest {
+  id              String      @id @default(uuid()) @db.Uuid
+  institutionId   String      @map("institution_id") @db.Uuid
+  institution     Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  studentId       String      @map("student_id") @db.Uuid
+  student         Student     @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  type            String
+  requestedSession String     @map("requested_session")
+  requestKey      String?     @map("request_key")
+  course          String?
+  reason          String      @db.Text
+  status          String      @default("PENDING")
+  reviewedById    String?     @map("reviewed_by_id") @db.Uuid
+  reviewedByName  String?     @map("reviewed_by_name")
+  adminNote       String?     @map("admin_note") @db.Text
+  submittedAt     DateTime    @default(now()) @map("submitted_at")
+  reviewedAt      DateTime?   @map("reviewed_at")
+  updatedAt       DateTime    @updatedAt @map("updated_at")
+
+  @@index([institutionId, status, submittedAt])
+  @@index([institutionId, studentId, submittedAt])
+  @@unique([institutionId, studentId, requestKey])
+  @@map("student_deferment_requests")
 }
 
 model FinanceInvoice {

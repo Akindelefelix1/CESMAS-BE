@@ -1,0 +1,166 @@
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { PrismaService } from '../database/prisma.service';
+import { defaultPermissions } from './role-permissions';
+
+const requestTypes = ['Admission', 'Semester', 'Course', 'Examination'] as const;
+type RequestType = typeof requestTypes[number];
+type DefermentActor = { id: string; institutionId: string; email: string; name: string; role: string; active: boolean };
+
+@Injectable()
+export class DefermentsService {
+  constructor(private readonly prisma: PrismaService) {}
+
+  private async actor(userId: string): Promise<DefermentActor> {
+    const actor = await this.prisma.user.findUnique({ where: { id: userId }, select: { id: true, institutionId: true, email: true, name: true, role: true, active: true } });
+    if (!actor?.active) throw new UnauthorizedException();
+    return actor;
+  }
+
+  private async hasPermission(actor: DefermentActor, action: 'view' | 'create' | 'approve') {
+    if (actor.role === 'Institution Administrator') return true;
+    const override = await this.prisma.institutionRolePermission.findUnique({ where: { institutionId_role_modulePath: { institutionId: actor.institutionId, role: actor.role, modulePath: '/deferments' } }, select: { view: true, create: true, approve: true } });
+    return (override ?? defaultPermissions(actor.role).find((item) => item.path === '/deferments'))?.[action] ?? false;
+  }
+
+  private async studentForActor(actor: DefermentActor) {
+    if (actor.role !== 'Student') throw new ForbiddenException('Only a signed-in student can submit a deferment request.');
+    const student = await this.prisma.student.findFirst({ where: { institutionId: actor.institutionId, email: { equals: actor.email, mode: 'insensitive' }, status: { notIn: ['WITHDRAWN', 'GRADUATED', 'INACTIVE'] } }, select: { id: true, studentNumber: true, name: true, email: true, programme: true, level: true, status: true, entrySession: true } });
+    if (!student) throw new ForbiddenException('No active student record is linked to this account. Contact your institution administrator.');
+    return student;
+  }
+
+  private async currentSession(institutionId: string) {
+    const [institution, config] = await Promise.all([
+      this.prisma.institution.findUnique({ where: { id: institutionId }, select: { timezone: true, academicYearStartMonth: true } }),
+      this.prisma.institutionAcademicConfig.findUnique({ where: { institutionId }, select: { data: true } }),
+    ]);
+    const data = config?.data && typeof config.data === 'object' && !Array.isArray(config.data) ? config.data as Record<string, unknown> : {};
+    const saved = data.currentAcademicSession;
+    if (typeof saved === 'string' && /^\d{4}\/\d{4}$/.test(saved) && Number(saved.slice(5)) === Number(saved.slice(0, 4)) + 1) return saved;
+    const timeZone = institution?.timezone ?? 'Africa/Lagos';
+    const month = Number(new Intl.DateTimeFormat('en', { timeZone, month: 'numeric' }).format(new Date()));
+    const year = Number(new Intl.DateTimeFormat('en', { timeZone, year: 'numeric' }).format(new Date()));
+    const start = month >= (institution?.academicYearStartMonth ?? 9) ? year : year - 1;
+    return `${start}/${start + 1}`;
+  }
+
+  private sessionsFrom(current: string) {
+    const start = Number(current.slice(0, 4));
+    return Array.from({ length: 6 }, (_, index) => `${start + index}/${start + index + 1}`);
+  }
+
+  private serialize(record: { id: string; type: string; requestedSession: string; course: string | null; reason: string; status: string; submittedAt: Date; reviewedAt: Date | null; reviewedByName: string | null; adminNote: string | null; student: { studentNumber: string; name: string; programme: string }; }) {
+    return {
+      id: record.id,
+      type: record.type,
+      requestedSession: record.requestedSession,
+      ...(record.course ? { course: record.course } : {}),
+      reason: record.reason,
+      status: ({ PENDING: 'Pending approval', APPROVED: 'Approved', DECLINED: 'Declined' } as Record<string, string>)[record.status] ?? record.status,
+      submittedAt: record.submittedAt.toISOString(),
+      ...(record.reviewedAt ? { reviewedAt: record.reviewedAt.toISOString() } : {}),
+      ...(record.reviewedByName ? { reviewedBy: record.reviewedByName } : {}),
+      ...(record.adminNote ? { adminNote: record.adminNote } : {}),
+      studentId: record.student.studentNumber,
+      studentName: record.student.name,
+      programme: record.student.programme,
+    };
+  }
+
+  async list(userId: string, query: Record<string, string>) {
+    const actor = await this.actor(userId);
+    if (!await this.hasPermission(actor, 'view')) throw new ForbiddenException('Your role does not have view access to deferment requests.');
+    const page = Number(query.page ?? 1);
+    const pageSize = Number(query.pageSize ?? 20);
+    if (!Number.isInteger(page) || page < 1 || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100) throw new BadRequestException('Page must be positive and page size must be between 1 and 100.');
+    const statusMap: Record<string, string> = { 'Pending approval': 'PENDING', Approved: 'APPROVED', Declined: 'DECLINED' };
+    if (query.status && query.status !== 'All requests' && !statusMap[query.status]) throw new BadRequestException('Choose a valid deferment status.');
+    const isStudent = actor.role === 'Student';
+    const canReview = !isStudent && await this.hasPermission(actor, 'approve');
+    if (!isStudent && !canReview) throw new ForbiddenException('Only authorised reviewers can view student deferment requests.');
+    const student = isStudent ? await this.studentForActor(actor) : null;
+    const currentSession = await this.currentSession(actor.institutionId);
+    const sessions = this.sessionsFrom(currentSession);
+    const search = (query.search ?? '').trim().slice(0, 200);
+    const where: Prisma.StudentDefermentRequestWhereInput = {
+      institutionId: actor.institutionId,
+      ...(student ? { studentId: student.id } : {}),
+      ...(query.status && query.status !== 'All requests' ? { status: statusMap[query.status] } : {}),
+      ...(search ? { OR: [
+        { student: { name: { contains: search, mode: 'insensitive' } } },
+        { student: { studentNumber: { contains: search, mode: 'insensitive' } } },
+        { student: { programme: { contains: search, mode: 'insensitive' } } },
+        { reason: { contains: search, mode: 'insensitive' } },
+        { course: { contains: search, mode: 'insensitive' } },
+        { type: { contains: search, mode: 'insensitive' } },
+      ] } : {}),
+    };
+    const baseWhere = { institutionId: actor.institutionId, ...(student ? { studentId: student.id } : {}) };
+    const [rows, total, pending, approved, canCreate] = await Promise.all([
+      this.prisma.studentDefermentRequest.findMany({ where, include: { student: { select: { studentNumber: true, name: true, programme: true } } }, orderBy: [{ submittedAt: 'desc' }, { id: 'desc' }], skip: (page - 1) * pageSize, take: pageSize }),
+      this.prisma.studentDefermentRequest.count({ where }),
+      this.prisma.studentDefermentRequest.count({ where: { ...baseWhere, status: 'PENDING' } }),
+      this.prisma.studentDefermentRequest.count({ where: { ...baseWhere, status: 'APPROVED' } }),
+      isStudent && this.hasPermission(actor, 'create'),
+    ]);
+    const canRequestAdmission = Boolean(student && student.status === 'PENDING');
+    return {
+      requests: rows.map((row) => this.serialize(row)), total, page, pageSize, totalPages: Math.ceil(total / pageSize),
+      summary: { total: await this.prisma.studentDefermentRequest.count({ where: baseWhere }), pending, approved },
+      student: student ? { id: student.studentNumber, name: student.name, programme: student.programme, level: student.level, status: student.status, entrySession: student.entrySession, canRequestAdmission } : null,
+      currentSession, sessions,
+      permissions: { canCreate: Boolean(canCreate), canReview: Boolean(canReview) },
+    };
+  }
+
+  async create(userId: string, input: Record<string, unknown>) {
+    const actor = await this.actor(userId);
+    if (!await this.hasPermission(actor, 'create')) throw new ForbiddenException('Your role does not have permission to submit deferment requests.');
+    const student = await this.studentForActor(actor);
+    const type = typeof input.type === 'string' ? input.type : '';
+    if (!requestTypes.includes(type as RequestType)) throw new BadRequestException('Choose a valid deferment type.');
+    const requestedSession = typeof input.requestedSession === 'string' ? input.requestedSession.trim() : '';
+    const current = await this.currentSession(actor.institutionId);
+    const sessions = this.sessionsFrom(current);
+    if (!sessions.includes(requestedSession)) throw new BadRequestException('Choose an available academic session.');
+    const course = typeof input.course === 'string' ? input.course.trim() : '';
+    if (['Course', 'Examination'].includes(type) && course.length < 2) throw new BadRequestException('Enter the course or examination you want to defer.');
+    if (course.length > 160) throw new BadRequestException('Course or examination must be 160 characters or fewer.');
+    const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
+    if (reason.length < 10 || reason.length > 4000) throw new BadRequestException('Reason must contain 10 to 4,000 characters.');
+    if (type === 'Admission') {
+      if (student.status !== 'PENDING') throw new BadRequestException('Admission deferment is available only before student clearance is complete.');
+      const admissionSession = student.entrySession ?? current;
+      if (requestedSession <= admissionSession) throw new BadRequestException('Choose an academic session after your admission session.');
+    }
+    const requestKey = `${type}:${requestedSession}:${course.toLowerCase().replace(/\s+/g, ' ')}`;
+    try {
+      const created = await this.prisma.studentDefermentRequest.create({
+        data: { institutionId: actor.institutionId, studentId: student.id, type, requestedSession, requestKey, course: course || null, reason },
+        include: { student: { select: { studentNumber: true, name: true, programme: true } } },
+      });
+      return this.serialize(created);
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') throw new ConflictException('You already have a pending request for this deferment.');
+      throw error;
+    }
+  }
+
+  async review(userId: string, id: string, input: Record<string, unknown>) {
+    const actor = await this.actor(userId);
+    if (actor.role === 'Student' || !await this.hasPermission(actor, 'approve')) throw new ForbiddenException('Your role does not have permission to review deferment requests.');
+    const decision = input.status === 'Approved' ? 'APPROVED' : input.status === 'Declined' ? 'DECLINED' : '';
+    if (!decision) throw new BadRequestException('Choose Approved or Declined.');
+    const adminNote = typeof input.adminNote === 'string' ? input.adminNote.trim() : '';
+    if (adminNote.length > 1000) throw new BadRequestException('Review note must be 1,000 characters or fewer.');
+    const existing = await this.prisma.studentDefermentRequest.findFirst({ where: { id, institutionId: actor.institutionId }, select: { id: true, status: true } });
+    if (!existing) throw new NotFoundException('Deferment request not found.');
+    if (existing.status !== 'PENDING') throw new ConflictException('This deferment request has already been reviewed.');
+    const updated = await this.prisma.studentDefermentRequest.updateMany({ where: { id, institutionId: actor.institutionId, status: 'PENDING' }, data: { status: decision, requestKey: null, reviewedById: actor.id, reviewedByName: actor.name, reviewedAt: new Date(), adminNote: adminNote || null } });
+    if (!updated.count) throw new ConflictException('This deferment request has already been reviewed.');
+    const record = await this.prisma.studentDefermentRequest.findFirst({ where: { id, institutionId: actor.institutionId }, include: { student: { select: { studentNumber: true, name: true, programme: true } } } });
+    if (!record) throw new NotFoundException('Deferment request not found.');
+    return this.serialize(record);
+  }
+}
