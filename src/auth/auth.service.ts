@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, HttpException, HttpStatus, Injectable, Logger, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, HttpException, HttpStatus, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import * as argon2 from 'argon2';
@@ -12,14 +12,41 @@ import { EmailService, institutionInvitationLifetimeMs } from './email.service';
 import { effectivePermissions, institutionRoles, systemModules, type PermissionFlags } from './role-permissions';
 
 @Injectable()
-export class AuthService {
+export class AuthService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(AuthService.name);
+  private auditRetentionTimer: NodeJS.Timeout | undefined;
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwt: JwtService,
     private readonly config: ConfigService,
     private readonly email: EmailService,
   ) {}
+
+  onModuleInit() {
+    void this.pruneAllExpiredAuditEvents();
+    this.auditRetentionTimer = setInterval(() => { void this.pruneAllExpiredAuditEvents(); }, 6 * 60 * 60 * 1000);
+    this.auditRetentionTimer.unref();
+  }
+
+  onModuleDestroy() {
+    if (this.auditRetentionTimer) clearInterval(this.auditRetentionTimer);
+  }
+
+  private async pruneInstitutionAuditEvents(institutionId: string, retentionDays: number) {
+    const cutoff = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000);
+    await this.prisma.institutionAuditEvent.deleteMany({ where: { institutionId, createdAt: { lt: cutoff } } });
+  }
+
+  private async pruneAllExpiredAuditEvents() {
+    try {
+      const institutions = await this.prisma.institution.findMany({ select: { id: true, auditRetentionDays: true } });
+      for (let index = 0; index < institutions.length; index += 20) {
+        await Promise.all(institutions.slice(index, index + 20).map((institution) => this.pruneInstitutionAuditEvents(institution.id, institution.auditRetentionDays)));
+      }
+    } catch (error) {
+      this.logger.error(`Could not prune expired audit events: ${error instanceof Error ? error.message : 'unknown database error'}`);
+    }
+  }
 
   async login(email: string, password: string, rememberMe = false, requestContext?: { ipAddress?: string | undefined; userAgent?: string | undefined; requestId?: string | undefined }) {
     const candidates = await this.prisma.user.findMany({
@@ -66,7 +93,7 @@ export class AuthService {
     if (!actor?.active) throw new UnauthorizedException();
     if (actor.role !== 'Institution Administrator') throw new ForbiddenException('Only an Institution Administrator can manage institution settings.');
     const [institution, config] = await Promise.all([
-      this.prisma.institution.findUnique({ where: { id: actor.institutionId }, select: { name: true, timezone: true, currency: true, academicYearStartMonth: true } }),
+      this.prisma.institution.findUnique({ where: { id: actor.institutionId }, select: { name: true, timezone: true, currency: true, academicYearStartMonth: true, auditRetentionDays: true } }),
       this.prisma.institutionAcademicConfig.findUnique({ where: { institutionId: actor.institutionId }, select: { data: true } }),
     ]);
     if (!institution) throw new NotFoundException('Institution not found.');
@@ -75,7 +102,7 @@ export class AuthService {
     const year = Number(new Intl.DateTimeFormat('en', { timeZone: institution.timezone, year: 'numeric' }).format(new Date()));
     const start = month >= institution.academicYearStartMonth ? year : year - 1;
     const configuredSession = typeof data.currentAcademicSession === 'string' && /^\d{4}\/\d{4}$/.test(data.currentAcademicSession) && Number(data.currentAcademicSession.slice(5)) === Number(data.currentAcademicSession.slice(0, 4)) + 1 ? data.currentAcademicSession : `${start}/${start + 1}`;
-    return { institution: institution.name, currency: institution.currency, timezone: institution.timezone, academicSession: configuredSession };
+    return { institution: institution.name, currency: institution.currency, timezone: institution.timezone, academicSession: configuredSession, auditRetentionDays: institution.auditRetentionDays };
   }
 
   async updateInstitutionSettings(userId: string, input: Record<string, unknown>) {
@@ -86,17 +113,21 @@ export class AuthService {
     const currency = typeof input.currency === 'string' ? input.currency : '';
     const timezone = typeof input.timezone === 'string' ? input.timezone : '';
     const academicSession = typeof input.academicSession === 'string' ? input.academicSession : '';
+    const auditRetentionDays = input.auditRetentionDays;
     if (institution.length < 2 || institution.length > 160) throw new BadRequestException('Institution name must contain 2 to 160 characters.');
     if (!/^[A-Z]{3}$/.test(currency)) throw new BadRequestException('Currency must be a three-letter ISO code such as NGN.');
     try { new Intl.DateTimeFormat('en', { timeZone: timezone }).format(new Date()); } catch { throw new BadRequestException('Choose a valid timezone.'); }
     if (!/^\d{4}\/\d{4}$/.test(academicSession) || Number(academicSession.slice(5)) !== Number(academicSession.slice(0, 4)) + 1) throw new BadRequestException('Academic session must use consecutive years, such as 2026/2027.');
+    if (auditRetentionDays !== undefined && (!Number.isInteger(auditRetentionDays) || Number(auditRetentionDays) < 15 || Number(auditRetentionDays) > 90)) throw new BadRequestException('Audit retention must be a whole number of days between 15 and 90.');
     await this.prisma.$transaction(async (tx) => {
       const current = await tx.institutionAcademicConfig.findUnique({ where: { institutionId: actor.institutionId }, select: { data: true } });
       const data = current?.data && typeof current.data === 'object' && !Array.isArray(current.data) ? current.data as Record<string, unknown> : {};
-      await tx.institution.update({ where: { id: actor.institutionId }, data: { name: institution, currency, timezone } });
+      await tx.institution.update({ where: { id: actor.institutionId }, data: { name: institution, currency, timezone, ...(auditRetentionDays === undefined ? {} : { auditRetentionDays: Number(auditRetentionDays) }) } });
       await tx.institutionAcademicConfig.upsert({ where: { institutionId: actor.institutionId }, create: { institutionId: actor.institutionId, data: { currentAcademicSession: academicSession } }, update: { data: { ...data, currentAcademicSession: academicSession } } });
     });
-    return this.getInstitutionSettings(userId);
+    const savedSettings = await this.getInstitutionSettings(userId);
+    await this.pruneInstitutionAuditEvents(actor.institutionId, savedSettings.auditRetentionDays);
+    return savedSettings;
   }
 
   async getAccessPolicy(userId: string) {
@@ -117,6 +148,7 @@ export class AuthService {
 
   async listAuditEvents(userId: string, input: { page?: string | undefined; pageSize?: string | undefined; search?: string | undefined; outcome?: string | undefined }) {
     const actor = await this.requireInstitutionAdministrator(userId);
+    await this.pruneInstitutionAuditEvents(actor.institutionId, (await this.prisma.institution.findUniqueOrThrow({ where: { id: actor.institutionId }, select: { auditRetentionDays: true } })).auditRetentionDays);
     const page = Math.max(1, Math.min(1_000_000, Number.parseInt(input.page ?? '1', 10) || 1));
     const pageSize = Math.max(1, Math.min(100, Number.parseInt(input.pageSize ?? '10', 10) || 10));
     const search = (input.search ?? '').trim().slice(0, 160);
@@ -278,13 +310,25 @@ export class AuthService {
     return Boolean(flags?.[action]);
   }
 
-  async listInstitutionMembers(userId: string) {
+  async listInstitutionMembers(userId: string, query: { page?: string; pageSize?: string; search?: string; invitationPage?: string; invitationPageSize?: string }) {
     const actor = await this.prisma.user.findUnique({ where: { id: userId }, select: { institutionId: true, active: true, role: true } });
     if (!actor?.active) throw new UnauthorizedException();
     if (actor.role !== 'Institution Administrator') await this.assertModulePermission(userId, '/administration', 'view');
-    const users = await this.prisma.user.findMany({ where: { institutionId: actor.institutionId }, select: { id: true, name: true, email: true, role: true, active: true }, orderBy: [{ name: 'asc' }] });
-    const invitations = await this.prisma.invitation.findMany({ where: { institutionId: actor.institutionId, acceptedAt: null }, select: { id: true, email: true, role: true, expiresAt: true, createdAt: true }, orderBy: { createdAt: 'desc' } });
-    return { members: users, invitations };
+    const search = (query.search ?? '').trim().slice(0, 100);
+    const memberWhere = { institutionId: actor.institutionId, ...(search ? { OR: [ { name: { contains: search, mode: 'insensitive' as const } }, { email: { contains: search, mode: 'insensitive' as const } }, { role: { contains: search, mode: 'insensitive' as const } } ] } : {}) };
+    const invitationWhere = { institutionId: actor.institutionId, acceptedAt: null, ...(search ? { email: { contains: search, mode: 'insensitive' as const } } : {}) };
+    const page = Number.parseInt(query.page ?? '', 10);
+    const invitationPage = Number.parseInt(query.invitationPage ?? '', 10);
+    const pageSize = Math.min(100, Math.max(1, Number.parseInt(query.pageSize ?? '10', 10) || 10));
+    const invitationPageSize = Math.min(100, Math.max(1, Number.parseInt(query.invitationPageSize ?? String(pageSize), 10) || pageSize));
+    const [members, totalMembers, activeCount, invitations, totalInvitations] = await Promise.all([
+      this.prisma.user.findMany({ where: memberWhere, select: { id: true, name: true, email: true, role: true, active: true }, orderBy: [{ name: 'asc' }, { id: 'asc' }], ...(Number.isInteger(page) && page > 0 ? { skip: (page - 1) * pageSize, take: pageSize } : {}) }),
+      this.prisma.user.count({ where: memberWhere }),
+      this.prisma.user.count({ where: { institutionId: actor.institutionId, active: true } }),
+      this.prisma.invitation.findMany({ where: invitationWhere, select: { id: true, email: true, role: true, expiresAt: true, createdAt: true }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], ...(Number.isInteger(invitationPage) && invitationPage > 0 ? { skip: (invitationPage - 1) * invitationPageSize, take: invitationPageSize } : {}) }),
+      this.prisma.invitation.count({ where: invitationWhere }),
+    ]);
+    return { members, invitations, totalMembers, activeCount, page: Number.isInteger(page) && page > 0 ? page : 1, pageSize, totalPages: Math.ceil(totalMembers / pageSize), totalInvitations, invitationPage: Number.isInteger(invitationPage) && invitationPage > 0 ? invitationPage : 1, invitationPageSize, invitationTotalPages: Math.ceil(totalInvitations / invitationPageSize) };
   }
 
   async inviteInstitutionMember(userId: string, input: { email?: unknown; role?: unknown }) {

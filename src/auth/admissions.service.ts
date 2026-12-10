@@ -4,6 +4,7 @@ import * as argon2 from 'argon2';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../database/prisma.service';
+import { Prisma } from '@prisma/client';
 import { EmailService } from './email.service';
 import { defaultPermissions } from './role-permissions';
 
@@ -180,16 +181,57 @@ export class AdmissionsService {
     return { id: application.applicationNumber, name: application.name, email: application.email, phone: application.phone, programme: application.programme, studyMode: application.studyMode, previousSchool: application.previousSchool, qualification: application.qualification, submitted: new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Africa/Lagos' }).format(application.submittedAt), status: ({ PAYMENT_REQUIRED: 'Payment required', UNDER_REVIEW: 'Under review', OFFER_ISSUED: 'Offer issued', ACCEPTED: 'Accepted', DOCUMENTS_NEEDED: 'Documents needed', DECLINED: 'Declined' } as Record<string, string>)[application.status] ?? 'Under review', feeStatus: ({ NOT_REQUIRED: 'Not required', PENDING: 'Pending', PAID: 'Paid' } as Record<string, string>)[application.feeStatus] ?? 'Not required', feeAmount: application.feeAmount, currency: application.currency, cycleId: application.cycleId, cycleTitle: application.cycle.title, academicSession: application.cycle.academicSession };
   }
 
-  async dashboard(userId: string) {
+  async dashboard(userId: string, query: { cyclePage?: string; pageSize?: string }) {
     const actor = await this.actor(userId, 'view');
-    const [cycles, applications, config] = await Promise.all([
-      this.prisma.admissionCycle.findMany({ where: { institutionId: actor.institutionId }, orderBy: [{ createdAt: 'desc' }] }),
-      this.prisma.admissionApplication.findMany({ where: { institutionId: actor.institutionId }, include: { cycle: true }, orderBy: [{ submittedAt: 'desc' }] }),
+    const cyclePage = Math.max(1, Number.parseInt(query.cyclePage ?? '1', 10) || 1);
+    const pageSize = Math.min(100, Math.max(1, Number.parseInt(query.pageSize ?? '10', 10) || 10));
+    const cycleWhere = { institutionId: actor.institutionId };
+    const [cycles, cycleTotal, summary, config] = await Promise.all([
+      this.prisma.admissionCycle.findMany({ where: cycleWhere, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], skip: (cyclePage - 1) * pageSize, take: pageSize }),
+      this.prisma.admissionCycle.count({ where: cycleWhere }),
+      this.applicationSummary(actor.institutionId),
       this.prisma.institutionAcademicConfig.findUnique({ where: { institutionId: actor.institutionId }, select: { data: true } }),
     ]);
     const data = config?.data && typeof config.data === 'object' && !Array.isArray(config.data) ? config.data as Record<string, unknown> : {};
     const programmes = Array.isArray(data.programmes) ? data.programmes.flatMap((item) => item && typeof item === 'object' && 'name' in item && typeof item.name === 'string' ? [item.name.trim()] : []).filter(Boolean) : [];
-    return { cycles: cycles.map((cycle) => this.normalizeCycle(cycle)), applications: applications.map((application) => this.normalizeApplication(application)), programmes: [...new Set(programmes)].sort((a, b) => a.localeCompare(b)) };
+    return { cycles: cycles.map((cycle) => this.normalizeCycle(cycle)), cycleTotal, cyclePage, cyclePageSize: pageSize, cycleTotalPages: Math.ceil(cycleTotal / pageSize), summary, programmes: [...new Set(programmes)].sort((a, b) => a.localeCompare(b)) };
+  }
+
+  async listApplications(userId: string, query: { page?: string; pageSize?: string; search?: string; status?: string }) {
+    const actor = await this.actor(userId, 'view');
+    const page = Math.max(1, Number.parseInt(query.page ?? '1', 10) || 1);
+    const pageSize = Math.min(100, Math.max(1, Number.parseInt(query.pageSize ?? '10', 10) || 10));
+    const statusMap: Record<string, string> = { 'Payment required': 'PAYMENT_REQUIRED', 'Under review': 'UNDER_REVIEW', 'Offer issued': 'OFFER_ISSUED', Accepted: 'ACCEPTED', 'Documents needed': 'DOCUMENTS_NEEDED', Declined: 'DECLINED' };
+    const status = query.status && query.status !== 'All applications' ? statusMap[query.status] : undefined;
+    if (query.status && query.status !== 'All applications' && !status) throw new BadRequestException('Choose a valid application status filter.');
+    const search = (query.search ?? '').trim().slice(0, 100);
+    const where: Prisma.AdmissionApplicationWhereInput = {
+      institutionId: actor.institutionId,
+      ...(status ? { status } : {}),
+      ...(search ? { OR: [
+        { applicationNumber: { contains: search, mode: 'insensitive' } },
+        { name: { contains: search, mode: 'insensitive' } },
+        { email: { contains: search, mode: 'insensitive' } },
+        { programme: { contains: search, mode: 'insensitive' } },
+      ] } : {}),
+    };
+    const [rows, total] = await Promise.all([
+      this.prisma.admissionApplication.findMany({ where, include: { cycle: true }, orderBy: [{ submittedAt: 'desc' }, { id: 'desc' }], skip: (page - 1) * pageSize, take: pageSize }),
+      this.prisma.admissionApplication.count({ where }),
+    ]);
+    return { applications: rows.map((item) => this.normalizeApplication(item)), total, page, pageSize, totalPages: Math.ceil(total / pageSize) };
+  }
+
+  private async applicationSummary(institutionId: string) {
+    const base = { institutionId };
+    const [total, underReview, offers, documents, feesPending] = await Promise.all([
+      this.prisma.admissionApplication.count({ where: base }),
+      this.prisma.admissionApplication.count({ where: { ...base, status: 'UNDER_REVIEW' } }),
+      this.prisma.admissionApplication.count({ where: { ...base, status: 'OFFER_ISSUED' } }),
+      this.prisma.admissionApplication.count({ where: { ...base, status: 'DOCUMENTS_NEEDED' } }),
+      this.prisma.admissionApplication.count({ where: { ...base, feeStatus: 'PENDING' } }),
+    ]);
+    return { total, underReview, offers, documents, feesPending };
   }
 
   async dashboardSummary(userId: string, session: string) {

@@ -56,7 +56,7 @@ export class OfficeHoursService {
     return this.prisma.user.findMany({ where: { institutionId: actor.institutionId, active: true, role: { in: staffRoles } }, select: { id: true, name: true, role: true }, orderBy: [{ name: 'asc' }] });
   }
 
-  async dashboard(userId: string) {
+  async dashboard(userId: string, query: { page?: string; pageSize?: string; search?: string; status?: string; staffId?: string }) {
     const actor = await this.actor(userId);
     if (!await this.permission(actor, 'view')) throw new ForbiddenException('Your role does not have view access to office hours.');
     const canBook = actor.role === 'Student' && await this.permission(actor, 'create');
@@ -71,14 +71,37 @@ export class OfficeHoursService {
       : actor.role === 'Institution Administrator'
         ? { institutionId: actor.institutionId }
         : { institutionId: actor.institutionId, staffUserId: actor.id };
-    const [slots, staff] = await Promise.all([
-      this.prisma.officeHourSlot.findMany({ where, include: { staff: { select: { name: true, role: true } }, bookings: { where: actor.role === 'Student' ? { studentId: student!.id, status: 'CONFIRMED' } : { status: 'CONFIRMED' }, include: { student: { select: { studentNumber: true, name: true } } } } }, orderBy: [{ date: 'asc' }, { startTime: 'asc' }] }),
+    const page = Math.max(1, Number.parseInt(query.page ?? '1', 10) || 1);
+    const pageSize = Math.min(100, Math.max(1, Number.parseInt(query.pageSize ?? '15', 10) || 15));
+    const search = (query.search ?? '').trim().slice(0, 100);
+    const statusMap: Record<string, Prisma.OfficeHourSlotWhereInput> = {
+      Available: { status: 'OPEN', bookings: { none: { status: 'CONFIRMED' } } },
+      Booked: { bookings: { some: { status: 'CONFIRMED' } } },
+      Cancelled: { status: 'CANCELLED' },
+    };
+    if (query.status && query.status !== 'All statuses' && !statusMap[query.status]) throw new BadRequestException('Choose a valid office hour status.');
+    const filters: Prisma.OfficeHourSlotWhereInput[] = [where];
+    if (query.status && query.status !== 'All statuses') filters.push(statusMap[query.status]!);
+    if (query.staffId && query.staffId !== 'All staff') filters.push({ staffUserId: query.staffId });
+    if (search) filters.push({ OR: [
+      { course: { contains: search, mode: 'insensitive' } },
+      { location: { contains: search, mode: 'insensitive' } },
+      { staff: { name: { contains: search, mode: 'insensitive' } } },
+      { staff: { role: { contains: search, mode: 'insensitive' } } },
+      { bookings: { some: { status: 'CONFIRMED', student: { name: { contains: search, mode: 'insensitive' } } } } },
+    ] });
+    const filteredWhere: Prisma.OfficeHourSlotWhereInput = { AND: filters };
+    const availableWhere: Prisma.OfficeHourSlotWhereInput = { AND: [where, { status: 'OPEN', bookings: { none: { status: 'CONFIRMED' } } }] };
+    const bookedWhere: Prisma.OfficeHourSlotWhereInput = { AND: [where, { bookings: { some: { status: 'CONFIRMED', ...(student ? { studentId: student.id } : {}) } } }] };
+    const [slots, total, staff, open, bookings] = await Promise.all([
+      this.prisma.officeHourSlot.findMany({ where: filteredWhere, include: { staff: { select: { name: true, role: true } }, bookings: { where: actor.role === 'Student' ? { studentId: student!.id, status: 'CONFIRMED' } : { status: 'CONFIRMED' }, include: { student: { select: { studentNumber: true, name: true } } } } }, orderBy: [{ date: 'asc' }, { startTime: 'asc' }, { id: 'asc' }], skip: (page - 1) * pageSize, take: pageSize }),
+      this.prisma.officeHourSlot.count({ where: filteredWhere }),
       this.prisma.user.findMany({ where: { institutionId: actor.institutionId, active: true, role: { in: staffRoles } }, select: { id: true, name: true, role: true }, orderBy: [{ name: 'asc' }] }),
+      this.prisma.officeHourSlot.count({ where: availableWhere }),
+      this.prisma.officeHourSlot.count({ where: bookedWhere }),
     ]);
     const records = slots.map((slot) => this.serialize(slot, student?.id ?? actor.id));
-    const open = records.filter((slot) => slot.status === 'Available').length;
-    const bookings = records.filter((slot) => slot.status === 'Booked').length;
-    return { staff, slots: records, permissions: { canManage: Boolean(canManage), canBook: Boolean(canBook), canAssignStaff: actor.role === 'Institution Administrator', currentStaffId: actor.id, isStudent: actor.role === 'Student' }, summary: { staff: staff.length, open, bookings } };
+    return { staff, slots: records, total, page, pageSize, totalPages: Math.ceil(total / pageSize), permissions: { canManage: Boolean(canManage), canBook: Boolean(canBook), canAssignStaff: actor.role === 'Institution Administrator', currentStaffId: actor.id, isStudent: actor.role === 'Student' }, summary: { staff: staff.length, open, bookings } };
   }
 
   private async validateInput(actor: Actor, input: Record<string, unknown>, existingId?: string) {

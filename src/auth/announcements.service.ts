@@ -39,14 +39,17 @@ export class AnnouncementsService {
     return (saved ?? defaultPermissions(role).find((item) => item.path === '/communication'))?.create ?? false;
   }
 
-  async list(userId: string) {
+  async list(userId: string, query: { page?: string; pageSize?: string }) {
     const actor = await this.actor(userId);
     const canCreate = await this.canCreate(actor.id, actor.institutionId, actor.role);
-    const announcements = await this.prisma.announcement.findMany({
-      where: { institutionId: actor.institutionId, ...(canCreate ? {} : { recipients: { some: { email: { equals: actor.email, mode: 'insensitive' }, channel: 'IN_APP', status: 'DELIVERED' } } }) },
+    const page = Math.max(1, Number.parseInt(query.page ?? '1', 10) || 1);
+    const pageSize = Math.min(100, Math.max(1, Number.parseInt(query.pageSize ?? '10', 10) || 10));
+    const where = { institutionId: actor.institutionId, ...(canCreate ? {} : { recipients: { some: { email: { equals: actor.email, mode: 'insensitive' as const }, channel: 'IN_APP', status: 'DELIVERED' } } }) };
+    const [announcements, total] = await Promise.all([this.prisma.announcement.findMany({
+      where,
       include: { recipients: { select: { email: true, channel: true, status: true } } },
-      orderBy: { createdAt: 'desc' }, take: 100,
-    });
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], skip: (page - 1) * pageSize, take: pageSize,
+    }), this.prisma.announcement.count({ where })]);
     return { announcements: announcements.map((item) => ({
       id: item.id, subject: item.subject, body: item.body, audience: item.audience, department: item.department,
       channel: item.channel, status: item.status, createdBy: item.createdByName, createdAt: item.createdAt.toISOString(),
@@ -54,7 +57,7 @@ export class AnnouncementsService {
       inAppDelivered: item.recipients.filter((recipient) => recipient.channel === 'IN_APP' && recipient.status === 'DELIVERED').length,
       emailDelivered: item.recipients.filter((recipient) => recipient.channel === 'EMAIL' && recipient.status === 'DELIVERED').length,
       emailFailed: item.recipients.filter((recipient) => recipient.channel === 'EMAIL' && recipient.status === 'FAILED').length,
-    })) };
+    })), total, page, pageSize, totalPages: Math.ceil(total / pageSize) };
   }
 
   private async recipients(institutionId: string, audience: string, department?: string): Promise<Recipient[]> {

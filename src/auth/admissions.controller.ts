@@ -11,7 +11,8 @@ import { AdmissionsService } from './admissions.service';
 export class AdmissionsController {
   constructor(private readonly admissions: AdmissionsService) {}
 
-  @UseGuards(JwtAuthGuard) @Get() dashboard(@Req() request: AuthenticatedRequest) { return this.admissions.dashboard(request.authUser.sub); }
+  @UseGuards(JwtAuthGuard) @Get() dashboard(@Req() request: AuthenticatedRequest, @Query('cyclePage') cyclePage?: string, @Query('pageSize') pageSize?: string) { return this.admissions.dashboard(request.authUser.sub, { ...(cyclePage ? { cyclePage } : {}), ...(pageSize ? { pageSize } : {}) }); }
+  @UseGuards(JwtAuthGuard) @Get('applications') applications(@Req() request: AuthenticatedRequest, @Query('page') page?: string, @Query('pageSize') pageSize?: string, @Query('search') search?: string, @Query('status') status?: string) { return this.admissions.listApplications(request.authUser.sub, { ...(page ? { page } : {}), ...(pageSize ? { pageSize } : {}), ...(search ? { search } : {}), ...(status ? { status } : {}) }); }
   @UseGuards(JwtAuthGuard) @Get('summary') summary(@Req() request: AuthenticatedRequest, @Query('session') session: string, @Res({ passthrough: true }) response: Response) { response.setHeader('Cache-Control', 'no-store, private'); response.setHeader('X-Cesmas-Cache-TTL', '60'); return this.admissions.dashboardSummary(request.authUser.sub, session); }
   @UseGuards(JwtAuthGuard) @Get('pending-count') pendingCount(@Req() request: AuthenticatedRequest) { return this.admissions.pendingReviewCount(request.authUser.sub); }
   @UseGuards(JwtAuthGuard) @Get('search') search(@Req() request: AuthenticatedRequest, @Query('q') query: string) { return this.admissions.searchApplications(request.authUser.sub, query ?? ''); }

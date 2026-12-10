@@ -30,6 +30,7 @@ model Institution {
   timezone               String                        @default("Africa/Lagos")
   currency               String                        @default("NGN")
   academicYearStartMonth Int                           @default(9) @map("academic_year_start_month")
+  auditRetentionDays     Int                           @default(30) @map("audit_retention_days")
   status                 String                        @default("ACTIVE")
   createdAt              DateTime                      @default(now()) @map("created_at")
   updatedAt              DateTime                      @updatedAt @map("updated_at")
