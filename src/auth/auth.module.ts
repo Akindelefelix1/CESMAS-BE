@@ -28,11 +28,13 @@ import { LibraryController } from './library.controller';
 import { LibraryService } from './library.service';
 import { ReportsController } from './reports.controller';
 import { ReportsService } from './reports.service';
+import { AttendanceController } from './attendance.controller';
+import { AttendanceService } from './attendance.service';
 
 @Module({
   imports: [JwtModule.registerAsync({ global: true, inject: [ConfigService], useFactory: (config: ConfigService) => ({ secret: config.getOrThrow<string>('JWT_ACCESS_SECRET'), signOptions: { expiresIn: '15m' } }) })],
-  controllers: [AuthController, AdmissionsController, StudentsController, RegistrationController, GradingController, AnnouncementsController, CalendarController, FinanceController, DefermentsController, CounsellingController, LibraryController, ReportsController],
-  providers: [AuthService, JwtAuthGuard, ApplicantAuthGuard, EmailService, AdmissionsService, StudentsService, RegistrationService, GradingService, AnnouncementsService, CalendarService, FinanceService, DefermentsService, CounsellingService, LibraryService, ReportsService],
+  controllers: [AuthController, AdmissionsController, StudentsController, RegistrationController, GradingController, AnnouncementsController, CalendarController, FinanceController, DefermentsController, CounsellingController, LibraryController, ReportsController, AttendanceController],
+  providers: [AuthService, JwtAuthGuard, ApplicantAuthGuard, EmailService, AdmissionsService, StudentsService, RegistrationService, GradingService, AnnouncementsService, CalendarService, FinanceService, DefermentsService, CounsellingService, LibraryService, ReportsService, AttendanceService],
   exports: [AuthService],
 })
 export class AuthModule {}

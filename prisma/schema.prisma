@@ -53,6 +53,8 @@ model Institution {
   gradingSchemes         GradingScheme[]
   resultApprovalPolicy   ResultApprovalPolicy?
   courseGradeRecords     CourseGradeRecord[]
+  attendanceSessions     AttendanceSession[]
+  attendanceMarks        AttendanceMark[]
   announcements          Announcement[]
   calendarEvents         CalendarEvent[]
 
@@ -203,6 +205,7 @@ model Student {
   financeInvoices              FinanceInvoice[]
   financeTransactions          FinanceTransaction[]
   courseGradeRecords           CourseGradeRecord[]
+  attendanceMarks              AttendanceMark[]
   defermentRequests            StudentDefermentRequest[]
   counsellingRequests          CounsellingRequest[]
 
@@ -396,6 +399,7 @@ model CourseOffering {
   updatedAt       DateTime             @updatedAt @map("updated_at")
   registrations   CourseRegistration[]
   gradeRecords    CourseGradeRecord[]
+  attendanceSessions AttendanceSession[]
 
   @@unique([institutionId, programme, level, academicSession, semester, code])
   @@index([institutionId, academicSession, semester, programme, level, isOpen])
@@ -508,7 +512,9 @@ model User {
   active           Boolean      @default(true)
   refreshHash      String?      @map("refresh_hash")
   loginEmailAlerts Boolean      @default(true) @map("login_email_alerts")
-  invitationsSent  Invitation[] @relation("Inviter")
+  invitationsSent   Invitation[] @relation("Inviter")
+  attendanceSessions AttendanceSession[] @relation("AttendanceCreator")
+  attendanceMarks AttendanceMark[] @relation("AttendanceMarker")
   createdAt        DateTime     @default(now()) @map("created_at")
   updatedAt        DateTime     @updatedAt @map("updated_at")
 
@@ -628,4 +634,56 @@ model Invitation {
 
   @@index([institutionId, email])
   @@map("invitations")
+}
+model AttendanceSession {
+  id              String            @id @default(uuid()) @db.Uuid
+  institutionId   String            @map("institution_id") @db.Uuid
+  institution     Institution       @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  offeringId      String            @map("offering_id") @db.Uuid
+  offering        CourseOffering    @relation(fields: [offeringId], references: [id], onDelete: Cascade)
+  createdById     String            @map("created_by_id") @db.Uuid
+  createdBy       User              @relation("AttendanceCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  classDate       DateTime          @map("class_date") @db.Date
+  startTime       String            @map("start_time")
+  endTime         String            @map("end_time")
+  location        String
+  studyMode       String            @map("study_mode")
+  status          String            @default("SCHEDULED")
+  fenceLatitude   Float?            @map("fence_latitude")
+  fenceLongitude  Float?            @map("fence_longitude")
+  fenceRadius     Int?              @map("fence_radius")
+  openedAt        DateTime?         @map("opened_at")
+  closedAt        DateTime?         @map("closed_at")
+  createdAt       DateTime          @default(now()) @map("created_at")
+  updatedAt       DateTime          @updatedAt @map("updated_at")
+  marks           AttendanceMark[]
+
+  @@index([institutionId, classDate, status])
+  @@index([offeringId, classDate])
+  @@map("attendance_sessions")
+}
+
+model AttendanceMark {
+  id              String            @id @default(uuid()) @db.Uuid
+  institutionId   String            @map("institution_id") @db.Uuid
+  institution     Institution       @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  sessionId       String            @map("session_id") @db.Uuid
+  session         AttendanceSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  studentId       String            @map("student_id") @db.Uuid
+  student         Student           @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  status          String
+  markedBy        String            @map("marked_by")
+  markedById      String?           @map("marked_by_id") @db.Uuid
+  markedByUser    User?             @relation("AttendanceMarker", fields: [markedById], references: [id], onDelete: SetNull)
+  markedAt        DateTime          @default(now()) @map("marked_at")
+  latitude        Float?
+  longitude       Float?
+  accuracy        Float?
+  distanceMeters  Float?            @map("distance_meters")
+  note            String?           @db.Text
+
+  @@unique([sessionId, studentId])
+  @@index([institutionId, studentId, markedAt])
+  @@index([institutionId, sessionId, status])
+  @@map("attendance_marks")
 }

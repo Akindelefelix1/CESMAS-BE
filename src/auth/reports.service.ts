@@ -5,6 +5,7 @@ import { defaultPermissions } from './role-permissions';
 
 const reportAreas = ['Enrolment', 'Finance', 'Admissions', 'Staff', 'Academics', 'Attendance', 'Results', 'Registration', 'Library', 'Research', 'Communication', 'Student services'] as const;
 type ReportArea = typeof reportAreas[number];
+const reportModules: Partial<Record<ReportArea, string[]>> = { Enrolment: ['/students'], Finance: ['/finance'], Admissions: ['/admissions'], Staff: ['/hr'], Academics: ['/academics'], Attendance: ['/attendance'], Results: ['/results'], Registration: ['/registration'], Library: ['/library'], Research: ['/research'], Communication: ['/communication'], 'Student services': ['/deferments', '/counselling'] };
 type Actor = { id: string; institutionId: string; name: string; role: string; active: boolean; currency: string; startMonth: number; timeZone: string };
 type Metric = { label: string; value: string; note: string };
 type ChartPoint = { label: string; value: number };
@@ -30,6 +31,19 @@ export class ReportsService {
     const permissions = await this.permissions(actor);
     if (!permissions[action]) throw new ForbiddenException(`Your role does not have ${action} access to reports and analytics.`);
     return permissions;
+  }
+
+  private async canViewModule(actor: Actor, modulePath: string) {
+    if (actor.role === 'Institution Administrator') return true;
+    const override = await this.prisma.institutionRolePermission.findUnique({ where: { institutionId_role_modulePath: { institutionId: actor.institutionId, role: actor.role, modulePath } }, select: { view: true } });
+    return override?.view ?? defaultPermissions(actor.role).find((item) => item.path === modulePath)?.view ?? false;
+  }
+
+  private async canViewArea(actor: Actor, area: ReportArea) {
+    if (actor.role === 'Institution Administrator') return true;
+    const paths = reportModules[area] ?? [];
+    const results = await Promise.all(paths.map((modulePath) => this.canViewModule(actor, modulePath)));
+    return area === 'Student services' ? results.some(Boolean) : results[0] === true;
   }
 
   private currentSession(actor: Actor, configured: unknown) {
@@ -74,7 +88,13 @@ export class ReportsService {
   async availableAreas(userId: string) {
     const actor = await this.actor(userId);
     const permissions = await this.requirePermission(actor, 'view');
-    return { areas: reportAreas.map((area) => ({ area, available: !['Staff', 'Attendance', 'Research'].includes(area), reason: area === 'Staff' ? 'Staff reports are managed in Cephas HR.' : area === 'Attendance' ? 'Attendance records are not yet connected to the reporting data source.' : area === 'Research' ? 'Research records are not yet connected to the reporting data source.' : undefined })), permissions: { canCreate: permissions.create, canDelete: permissions.approve, canExport: permissions.export } };
+    const areas = await Promise.all(reportAreas.map(async (area) => {
+      const allowed = await this.canViewArea(actor, area);
+      const implemented = !['Staff', 'Research'].includes(area);
+      const reason = !allowed ? 'Your role does not have view access to this module.' : area === 'Staff' ? 'Staff reports are managed in Cephas HR.' : area === 'Research' ? 'Research records are not yet connected to the reporting data source.' : undefined;
+      return { area, available: allowed && implemented, ...(reason ? { reason } : {}) };
+    }));
+    return { areas, permissions: { canCreate: permissions.create, canDelete: permissions.approve, canExport: permissions.export } };
   }
 
   async analytics(userId: string, rawArea: string, session: string): Promise<Analytics> {
@@ -82,12 +102,30 @@ export class ReportsService {
     await this.requirePermission(actor, 'view');
     if (!reportAreas.includes(rawArea as ReportArea)) throw new BadRequestException('Choose a supported report area.');
     const area = rawArea as ReportArea;
+    if (!await this.canViewArea(actor, area)) throw new ForbiddenException('Your role does not have view access to this report source.');
     const { start, end } = this.sessionBounds(session, actor.startMonth, actor.timeZone);
     const range = { gte: start, lt: end };
     const result = (description: string, metrics: Metric[], chart: ChartPoint[], available = true, unavailableReason?: string): Analytics => ({ area, description, metrics, chart, available, ...(unavailableReason ? { unavailableReason } : {}), generatedAt: new Date().toISOString() });
 
     if (area === 'Staff') return result('Staff reports and employee records', [], [], false, 'Staff reports are managed in the connected Cephas HR workspace.');
-    if (area === 'Attendance') return result('Student attendance by programme', [], [], false, 'Attendance records are not yet connected to the reporting data source.');
+    if (area === 'Attendance') {
+      const sessionWhere = { institutionId: actor.institutionId, classDate: { gte: start, lt: end }, status: 'CLOSED', offering: { academicSession: session } };
+      const markWhere = { institutionId: actor.institutionId, session: sessionWhere };
+      const [classes, marksByStatus, marksByStudentStatus, sessionDates] = await Promise.all([
+        this.prisma.attendanceSession.count({ where: sessionWhere }),
+        this.prisma.attendanceMark.groupBy({ by: ['status'], where: markWhere, _count: { _all: true } }),
+        this.prisma.attendanceMark.groupBy({ by: ['studentId', 'status'], where: markWhere, _count: { _all: true } }),
+        this.prisma.attendanceSession.groupBy({ by: ['classDate'], where: sessionWhere, _count: { _all: true }, orderBy: { classDate: 'asc' } }),
+      ]);
+      const statuses = this.countGroups(marksByStatus);
+      const present = statuses.PRESENT ?? 0; const late = statuses.LATE ?? 0; const absent = statuses.ABSENT ?? 0;
+      const studentTotals = new Map<string, { classes: number; attended: number; absent: number }>();
+      for (const item of marksByStudentStatus) { const total = studentTotals.get(item.studentId) ?? { classes: 0, attended: 0, absent: 0 }; total.classes += item._count._all; if (item.status === 'PRESENT' || item.status === 'LATE') total.attended += item._count._all; if (item.status === 'ABSENT') total.absent += item._count._all; studentTotals.set(item.studentId, total); }
+      const flagged = [...studentTotals.values()].filter((item) => item.absent >= 3 || (item.classes >= 4 && item.attended * 100 / item.classes < 75)).length;
+      const byMonth = new Map<string, number>();
+      for (const item of sessionDates) { const month = new Intl.DateTimeFormat('en', { month: 'short', timeZone: actor.timeZone }).format(item.classDate); byMonth.set(month, (byMonth.get(month) ?? 0) + item._count._all); }
+      return result(`Closed class registers by month for ${session}`, [this.metric('Classes held', classes, session), this.metric('Attendance entries', present + late + absent, 'eligible student records'), this.metric('Attendance rate', this.percent(present + late, present + late + absent), `${present} present · ${late} late · ${absent} absent`), this.metric('Students flagged', flagged, 'follow-up required')], [...byMonth].map(([label, value]) => this.point(label, value)));
+    }
     if (area === 'Research') return result('Research activity by programme', [], [], false, 'Research records are not yet connected to the reporting data source.');
 
     if (area === 'Enrolment') {
@@ -165,10 +203,18 @@ export class ReportsService {
       return result(`Announcements and delivery by audience for ${session}`, [this.metric('Announcements', total, session), this.metric('Messages delivered', delivered, `${recipients} delivery attempts`), this.metric('Delivery rate', this.percent(delivered, recipients), 'recorded recipient statuses'), this.metric('Audiences reached', audiences.length, 'with announcements')], audiences.slice(0, 8).map((row) => this.point(row.audience, row._count._all)));
     }
 
-    const [defermentGroups, counsellingGroups] = await Promise.all([
-      this.prisma.studentDefermentRequest.groupBy({ by: ['status'], where: { institutionId: actor.institutionId, submittedAt: range }, _count: { _all: true } }),
-      this.prisma.counsellingRequest.groupBy({ by: ['status'], where: { institutionId: actor.institutionId, submittedAt: range }, _count: { _all: true } }),
-    ]);
+    type ServiceStatusCount = { status: string; _count: { _all: number } };
+    const getDeferments = async (): Promise<ServiceStatusCount[]> => {
+      if (!await this.canViewModule(actor, '/deferments')) return [];
+      const rows = await this.prisma.studentDefermentRequest.groupBy({ by: ['status'], where: { institutionId: actor.institutionId, submittedAt: range }, _count: { _all: true } });
+      return rows.map((row) => ({ status: row.status, _count: { _all: row._count._all } }));
+    };
+    const getCounselling = async (): Promise<ServiceStatusCount[]> => {
+      if (!await this.canViewModule(actor, '/counselling')) return [];
+      const rows = await this.prisma.counsellingRequest.groupBy({ by: ['status'], where: { institutionId: actor.institutionId, submittedAt: range }, _count: { _all: true } });
+      return rows.map((row) => ({ status: row.status, _count: { _all: row._count._all } }));
+    };
+    const [defermentGroups, counsellingGroups] = await Promise.all([getDeferments(), getCounselling()]);
     const deferments = defermentGroups.reduce((sum, row) => sum + row._count._all, 0); const counselling = counsellingGroups.reduce((sum, row) => sum + row._count._all, 0);
     const pending = [...defermentGroups, ...counsellingGroups].filter((row) => ['PENDING', 'REQUESTED', 'SUBMITTED'].includes(row.status)).reduce((sum, row) => sum + row._count._all, 0);
     const chart = [...defermentGroups.map((row) => this.point(`Deferment / ${row.status.replaceAll('_', ' ').toLowerCase()}`, row._count._all)), ...counsellingGroups.map((row) => this.point(`Counselling / ${row.status.replaceAll('_', ' ').toLowerCase()}`, row._count._all))];
@@ -198,11 +244,13 @@ export class ReportsService {
     const search = typeof query.search === 'string' ? query.search.trim().slice(0, 120) : '';
     if (query.area !== undefined && (typeof query.area !== 'string' || !reportAreas.includes(query.area as ReportArea))) throw new BadRequestException('Choose a supported report area.');
     const area = typeof query.area === 'string' ? query.area : undefined;
+    const visibleAreas = (await Promise.all(reportAreas.map(async (item) => await this.canViewArea(actor, item) ? item : null))).filter((item): item is ReportArea => item !== null);
+    if (area && !visibleAreas.includes(area as ReportArea)) throw new ForbiddenException('Your role does not have view access to this report source.');
     const page = Number(query.page ?? 1); const pageSize = Number(query.pageSize ?? 20);
     if (!Number.isInteger(page) || page < 1 || page > 10_000 || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100) throw new BadRequestException('Choose a valid report page.');
     const searchTerms: Prisma.InstitutionReportWhereInput[] = search ? [{ name: { contains: search, mode: 'insensitive' } }, { createdByName: { contains: search, mode: 'insensitive' } }] : [];
     if (/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(search)) searchTerms.push({ id: search });
-    const where: Prisma.InstitutionReportWhereInput = { institutionId: actor.institutionId, ...(area ? { area } : {}), ...(searchTerms.length ? { OR: searchTerms } : {}) };
+    const where: Prisma.InstitutionReportWhereInput = { institutionId: actor.institutionId, area: area ? area : { in: visibleAreas }, ...(searchTerms.length ? { OR: searchTerms } : {}) };
     const [rows, total] = await Promise.all([this.prisma.institutionReport.findMany({ where, orderBy: { createdAt: 'desc' }, skip: (page - 1) * pageSize, take: pageSize }), this.prisma.institutionReport.count({ where })]);
     return { reports: rows.map((row) => this.serialize(row, false)), total, page, pageSize, totalPages: Math.ceil(total / pageSize), permissions: { canCreate: permissions.create, canDelete: permissions.approve, canExport: permissions.export } };
   }
@@ -222,12 +270,16 @@ export class ReportsService {
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) throw new BadRequestException('Choose a valid saved report.');
     const report = await this.prisma.institutionReport.findFirst({ where: { id, institutionId: actor.institutionId } });
     if (!report) throw new NotFoundException('Saved report not found.');
+    if (!reportAreas.includes(report.area as ReportArea) || !await this.canViewArea(actor, report.area as ReportArea)) throw new ForbiddenException('Your role does not have view access to this report source.');
     return this.serialize(report);
   }
 
   async remove(userId: string, id: string) {
     const actor = await this.actor(userId); await this.requirePermission(actor, 'view'); await this.requirePermission(actor, 'approve');
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) throw new BadRequestException('Choose a valid saved report.');
+    const existing = await this.prisma.institutionReport.findFirst({ where: { id, institutionId: actor.institutionId }, select: { area: true } });
+    if (!existing) throw new NotFoundException('Saved report not found.');
+    if (!reportAreas.includes(existing.area as ReportArea) || !await this.canViewArea(actor, existing.area as ReportArea)) throw new ForbiddenException('Your role does not have access to this report source.');
     const deleted = await this.prisma.institutionReport.deleteMany({ where: { id, institutionId: actor.institutionId } });
     if (!deleted.count) throw new NotFoundException('Saved report not found.');
     return { success: true };

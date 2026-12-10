@@ -37,7 +37,7 @@ const createPaths: Partial<Record<InstitutionRole, string[]>> = {
   'Vice Chancellor': ['/communication'],
   Dean: ['/academics', '/teaching-staff', '/teaching', '/attendance', '/examinations', '/grading', '/communication'],
   HOD: ['/academics', '/teaching-staff', '/teaching', '/attendance', '/examinations', '/grading', '/communication'],
-  'Class Tutor': ['/teaching-staff', '/teaching', '/attendance', '/grading', '/calendar'], Lecturer: ['/grading'],
+  'Class Tutor': ['/teaching-staff', '/teaching', '/attendance', '/grading', '/calendar'], Lecturer: ['/attendance', '/grading'],
   'Course Adviser': ['/registration', '/teaching'], 'Finance Officer': ['/finance'], Bursar: ['/finance'],
   'HR Officer': ['/hr', '/communication'], Librarian: ['/library'], 'Research Officer': ['/research', '/library'], 'QA Officer': ['/quality', '/results'], Student: ['/deferments', '/counselling'],
 };
