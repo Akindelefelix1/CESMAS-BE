@@ -86,6 +86,7 @@ model AdmissionCycle {
   academicSession String                 @map("academic_session")
   closingDate     DateTime               @map("closing_date") @db.Date
   status          String                 @default("OPEN")
+  programmeType   String                 @default("Academic") @map("programme_type")
   programmes      Json
   studyModes      Json                   @map("study_modes")
   requiredFields  Json                   @default("[]") @map("required_fields")

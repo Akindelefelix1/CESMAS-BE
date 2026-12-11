@@ -175,7 +175,7 @@ export class AdmissionsService {
   private normalizeCycle(cycle: any) {
     const configuredRequiredFields = Array.isArray(cycle.requiredFields) ? cycle.requiredFields : ['previousSchool', 'qualification'];
     const requiredFields = configuredRequiredFields.filter((field: unknown): field is string => field === 'previousSchool' || field === 'qualification');
-    return { id: cycle.id, slug: cycle.slug, title: cycle.title, academicSession: cycle.academicSession, closingDate: this.dateOnly(cycle.closingDate), status: cycle.status === 'OPEN' ? 'Open' : 'Closed', programmes: cycle.programmes, studyModes: cycle.studyModes, requiredFields, feeType: cycle.feeType, feeAmount: cycle.feeAmount, currency: cycle.currency };
+    return { id: cycle.id, slug: cycle.slug, title: cycle.title, academicSession: cycle.academicSession, closingDate: this.dateOnly(cycle.closingDate), status: cycle.status === 'OPEN' ? 'Open' : 'Closed', programmeType: ['Academic', 'Professional', 'Mixed'].includes(cycle.programmeType) ? cycle.programmeType : 'Academic', programmes: cycle.programmes, studyModes: cycle.studyModes, requiredFields, feeType: cycle.feeType, feeAmount: cycle.feeAmount, currency: cycle.currency };
   }
   private normalizeApplication(application: any) {
     return { id: application.applicationNumber, name: application.name, email: application.email, phone: application.phone, programme: application.programme, studyMode: application.studyMode, previousSchool: application.previousSchool, qualification: application.qualification, submitted: new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Africa/Lagos' }).format(application.submittedAt), status: ({ PAYMENT_REQUIRED: 'Payment required', UNDER_REVIEW: 'Under review', OFFER_ISSUED: 'Offer issued', ACCEPTED: 'Accepted', DOCUMENTS_NEEDED: 'Documents needed', DECLINED: 'Declined' } as Record<string, string>)[application.status] ?? 'Under review', feeStatus: ({ NOT_REQUIRED: 'Not required', PENDING: 'Pending', PAID: 'Paid' } as Record<string, string>)[application.feeStatus] ?? 'Not required', feeAmount: application.feeAmount, currency: application.currency, cycleId: application.cycleId, cycleTitle: application.cycle.title, academicSession: application.cycle.academicSession };
@@ -193,8 +193,14 @@ export class AdmissionsService {
       this.prisma.institutionAcademicConfig.findUnique({ where: { institutionId: actor.institutionId }, select: { data: true } }),
     ]);
     const data = config?.data && typeof config.data === 'object' && !Array.isArray(config.data) ? config.data as Record<string, unknown> : {};
-    const programmes = Array.isArray(data.programmes) ? data.programmes.flatMap((item) => item && typeof item === 'object' && 'name' in item && typeof item.name === 'string' ? [item.name.trim()] : []).filter(Boolean) : [];
-    return { cycles: cycles.map((cycle) => this.normalizeCycle(cycle)), cycleTotal, cyclePage, cyclePageSize: pageSize, cycleTotalPages: Math.ceil(cycleTotal / pageSize), summary, programmes: [...new Set(programmes)].sort((a, b) => a.localeCompare(b)) };
+    const programmeOptions = Array.isArray(data.programmes) ? data.programmes.flatMap((item) => {
+      if (!item || typeof item !== 'object' || !('name' in item) || typeof item.name !== 'string' || !item.name.trim()) return [];
+      const value = item as Record<string, unknown>;
+      if (value.type === 'Professional' && (!Number.isInteger(value.durationValue) || Number(value.durationValue) < 1 || Number(value.durationValue) > 120 || !['Weeks', 'Months'].includes(String(value.durationUnit)))) return [];
+      return [{ name: item.name.trim(), type: value.type === 'Professional' ? 'Professional' : 'Academic', ...(value.type === 'Professional' ? { durationValue: Number(value.durationValue), durationUnit: value.durationUnit } : {}) }];
+    }) : [];
+    const uniqueProgrammeOptions = [...new Map(programmeOptions.map((item) => [item.name, item])).values()].sort((a, b) => a.name.localeCompare(b.name));
+    return { cycles: cycles.map((cycle) => this.normalizeCycle(cycle)), cycleTotal, cyclePage, cyclePageSize: pageSize, cycleTotalPages: Math.ceil(cycleTotal / pageSize), summary, programmes: uniqueProgrammeOptions.map((item) => item.name), programmeOptions: uniqueProgrammeOptions };
   }
 
   async listApplications(userId: string, query: { page?: string; pageSize?: string; search?: string; status?: string }) {
@@ -273,6 +279,7 @@ export class AdmissionsService {
     const academicSession = typeof input.academicSession === 'string' ? input.academicSession.trim() : '';
     const closingDate = typeof input.closingDate === 'string' ? input.closingDate : '';
     const programmes = Array.isArray(input.programmes) ? [...new Set(input.programmes.filter((item): item is string => typeof item === 'string').map((item) => item.trim()).filter(Boolean))] : [];
+    const programmeType = input.programmeType;
     const modes = Array.isArray(input.studyModes) ? [...new Set(input.studyModes)] : [];
     const rawRequiredFields = input.requiredFields === undefined ? [] : input.requiredFields;
     if (!Array.isArray(rawRequiredFields) || rawRequiredFields.some((field) => field !== 'previousSchool' && field !== 'qualification')) throw new BadRequestException('Choose valid required applicant fields.');
@@ -289,8 +296,15 @@ export class AdmissionsService {
     if (closingDate < this.today(institution.timezone)) throw new BadRequestException('Application deadline cannot be in the past.');
     const config = await this.prisma.institutionAcademicConfig.findUnique({ where: { institutionId: actor.institutionId }, select: { data: true } });
     const data = config?.data && typeof config.data === 'object' && !Array.isArray(config.data) ? config.data as Record<string, unknown> : {};
-    const configured = new Set(Array.isArray(data.programmes) ? data.programmes.flatMap((item) => item && typeof item === 'object' && 'name' in item && typeof item.name === 'string' ? [item.name.trim()] : []) : []);
-    if (!programmes.length || programmes.some((name) => !configured.has(name))) throw new BadRequestException('Choose at least one programme from the institution academic structure.');
+    if (programmeType !== 'Academic' && programmeType !== 'Professional') throw new BadRequestException('Choose Academic or Professional as the application type.');
+    const configured = Array.isArray(data.programmes) ? data.programmes.flatMap((item) => {
+      if (!item || typeof item !== 'object' || !('name' in item) || typeof item.name !== 'string') return [];
+      const value = item as Record<string, unknown>;
+      return [{ name: item.name.trim(), type: value.type === 'Professional' ? 'Professional' : 'Academic', durationValue: value.durationValue, durationUnit: value.durationUnit }];
+    }) : [];
+    const selectedOptions = programmes.map((name) => configured.find((item) => item.name === name));
+    if (!programmes.length || selectedOptions.some((item) => !item || item.type !== programmeType)) throw new BadRequestException('Choose programmes matching the selected application type.');
+    if (programmeType === 'Professional' && selectedOptions.some((item) => !Number.isInteger(item?.durationValue) || Number(item?.durationValue) < 1 || Number(item?.durationValue) > 120 || !['Weeks', 'Months'].includes(String(item?.durationUnit)))) throw new BadRequestException('Configure a valid duration for every professional programme before creating its application link.');
     if (!modes.length || modes.some((mode) => !studyModes.includes(mode as string))) throw new BadRequestException('Choose at least one supported study mode.');
     if (feeType !== 'Free' && feeType !== 'Paid') throw new BadRequestException('Choose a valid application fee type.');
     if (feeType === 'Paid' && (!Number.isSafeInteger(feeAmount) || (feeAmount as number) <= 0)) throw new BadRequestException('Paid applications need a positive whole-number fee.');
@@ -298,7 +312,7 @@ export class AdmissionsService {
     if (feeType === 'Free' && feeAmount !== 0) throw new BadRequestException('Free applications must have a zero fee.');
     const base = `${academicSession.replace('/', '-')}-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48)}`;
     const slug = `${base}-${randomBytes(16).toString('hex')}`;
-    const cycle = await this.prisma.admissionCycle.create({ data: { institutionId: actor.institutionId, slug, title, academicSession, closingDate: new Date(`${closingDate}T00:00:00.000Z`), status: 'OPEN', programmes, studyModes: modes, requiredFields, feeType, feeAmount: feeType === 'Paid' ? feeAmount as number : 0, currency: institution.currency } });
+    const cycle = await this.prisma.admissionCycle.create({ data: { institutionId: actor.institutionId, slug, title, academicSession, closingDate: new Date(`${closingDate}T00:00:00.000Z`), status: 'OPEN', programmeType, programmes, studyModes: modes, requiredFields, feeType, feeAmount: feeType === 'Paid' ? feeAmount as number : 0, currency: institution.currency } });
     return this.normalizeCycle(cycle);
   }
 
@@ -335,7 +349,7 @@ export class AdmissionsService {
         const academicConfig = await tx.institutionAcademicConfig.findUnique({ where: { institutionId: actor.institutionId }, select: { data: true } });
         const structure = academicConfig?.data && typeof academicConfig.data === 'object' && !Array.isArray(academicConfig.data) ? academicConfig.data as Record<string, unknown> : {};
         const configuredProgrammes = Array.isArray(structure.programmes) ? structure.programmes : [];
-        const isProfessionalProgramme = configuredProgrammes.some((item) => item && typeof item === 'object' && 'name' in item && item.name === current.programme && 'type' in item && item.type === 'Professional');
+        const isProfessionalProgramme = current.cycle.programmeType === 'Professional' || configuredProgrammes.some((item) => item && typeof item === 'object' && 'name' in item && item.name === current.programme && 'type' in item && item.type === 'Professional');
         const student = existingStudent ?? await tx.student.upsert({
           where: { institutionId_email: { institutionId: actor.institutionId, email } },
           create: { institutionId: actor.institutionId, studentNumber, name: current.name, email, phone: current.phone, programme: current.programme, level: isProfessionalProgramme ? null : '100 Level', status: 'PENDING', entrySession: current.cycle.academicSession },
@@ -352,7 +366,16 @@ export class AdmissionsService {
   async publicCycle(slug: string) {
     const cycle = await this.prisma.admissionCycle.findUnique({ where: { slug }, include: { institution: { select: { timezone: true, name: true } } } });
     if (!cycle) throw new NotFoundException('This application link is unavailable.');
-    return { ...this.normalizeCycle(cycle), isOpen: cycle.status === 'OPEN' && this.dateOnly(cycle.closingDate) >= this.today(cycle.institution.timezone), institutionName: cycle.institution.name };
+    const config = await this.prisma.institutionAcademicConfig.findUnique({ where: { institutionId: cycle.institutionId }, select: { data: true } });
+    const data = config?.data && typeof config.data === 'object' && !Array.isArray(config.data) ? config.data as Record<string, unknown> : {};
+    const configured = Array.isArray(data.programmes) ? data.programmes : [];
+    const programmeOptions = (cycle.programmes as string[]).flatMap((name) => {
+      const item = configured.find((candidate) => candidate && typeof candidate === 'object' && 'name' in candidate && candidate.name === name);
+      if (!item || typeof item !== 'object') return [];
+      const value = item as Record<string, unknown>;
+      return [{ name, type: value.type === 'Professional' ? 'Professional' : 'Academic', ...(value.type === 'Professional' ? { durationValue: value.durationValue, durationUnit: value.durationUnit } : {}) }];
+    });
+    return { ...this.normalizeCycle(cycle), programmeOptions, isOpen: cycle.status === 'OPEN' && this.dateOnly(cycle.closingDate) >= this.today(cycle.institution.timezone), institutionName: cycle.institution.name };
   }
 
   async submitPublicApplication(slug: string, input: Record<string, unknown>, applicantAccountId: string) {
@@ -374,6 +397,11 @@ export class AdmissionsService {
 
     if (phone.length < 7 || phone.length > 40) throw new BadRequestException('Enter a valid phone number.');
     if (!(cycle.programmes as string[]).includes(programme)) throw new BadRequestException('Choose a programme available in this application cycle.');
+    const configured = await this.prisma.institutionAcademicConfig.findUnique({ where: { institutionId: cycle.institutionId }, select: { data: true } });
+    const configuredData = configured?.data && typeof configured.data === 'object' && !Array.isArray(configured.data) ? configured.data as Record<string, unknown> : {};
+    const selectedProgramme = Array.isArray(configuredData.programmes) ? configuredData.programmes.find((item) => item && typeof item === 'object' && 'name' in item && item.name === programme) as Record<string, unknown> | undefined : undefined;
+    const selectedType = selectedProgramme?.type === 'Professional' ? 'Professional' : 'Academic';
+    if (cycle.programmeType !== 'Mixed' && selectedType !== cycle.programmeType) throw new BadRequestException('This programme no longer matches the application type. Contact the institution.');
     if (!(cycle.studyModes as string[]).includes(studyMode as string)) throw new BadRequestException('Choose an available study mode.');
     const requiredFields = Array.isArray(cycle.requiredFields) ? cycle.requiredFields as string[] : ['previousSchool', 'qualification'];
     const validField = (value: string, required: boolean) => value.length <= 180 && (required ? value.length >= 2 : value.length === 0 || value.length >= 2);
