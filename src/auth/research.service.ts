@@ -39,7 +39,7 @@ export class ResearchService {
     if (kind && !kinds.includes(kind as Kind)) throw new BadRequestException('Choose a valid research record type.');
     const search = (query.search ?? '').trim().slice(0, 200);
     const where: Prisma.ResearchRecordWhereInput = { institutionId: actor.institutionId, ...(status ? { status } : {}), ...(kind ? { kind } : {}), ...(search ? { OR: [{ reference: { contains: search, mode: 'insensitive' } }, { title: { contains: search, mode: 'insensitive' } }, { lead: { contains: search, mode: 'insensitive' } }, { researchArea: { contains: search, mode: 'insensitive' } }, { details: { contains: search, mode: 'insensitive' } }] } : {}) };
-    const [records, total, grouped, canCreate, canDelete] = await Promise.all([
+    const [records, total, grouped, canCreate, canApprove] = await Promise.all([
       this.prisma.researchRecord.findMany({ where, orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }], skip: (page - 1) * pageSize, take: pageSize }),
       this.prisma.researchRecord.count({ where }),
       this.prisma.researchRecord.groupBy({ by: ['kind', 'status'], where: { institutionId: actor.institutionId }, _count: { _all: true } }),
@@ -52,7 +52,7 @@ export class ResearchService {
       if (row.kind === 'GRANT') { counts.grants += count; if (row.status === 'UNDER_REVIEW') counts.grantsUnderReview += count; }
       if (row.kind === 'PUBLICATION') counts.publications += count;
     }
-    return { records: records.map((record) => this.serialize(record)), total, page, pageSize, totalPages: Math.ceil(total / pageSize), counts, permissions: { canCreate, canDelete } };
+    return { records: records.map((record) => this.serialize(record)), total, page, pageSize, totalPages: Math.ceil(total / pageSize), counts, permissions: { canCreate, canApprove, canDelete: canApprove } };
   }
 
   private async can(actor: { institutionId: string; role: string }, action: 'create' | 'approve') {
@@ -87,6 +87,7 @@ export class ResearchService {
     const actor = await this.actor(userId, 'create');
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new BadRequestException('Provide a valid research record.');
     const values = this.values(input);
+    if ((values.status === 'COMPLETED' || values.status === 'REJECTED') && !await this.can(actor, 'approve')) throw new ForbiddenException('Your role does not have approval access to set this research status.');
     const reference = `RSH-${randomBytes(3).toString('hex').toUpperCase()}`;
     try {
       const record = await this.prisma.researchRecord.create({ data: { ...values, institutionId: actor.institutionId, reference, createdById: actor.id, createdByName: actor.name } as Prisma.ResearchRecordUncheckedCreateInput });
@@ -98,6 +99,7 @@ export class ResearchService {
     const actor = await this.actor(userId, 'create');
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) throw new BadRequestException('Choose a valid research record.');
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new BadRequestException('Provide research fields to update.');
+    if (input.status !== undefined && !await this.can(actor, 'approve')) throw new ForbiddenException('Your role does not have approval access to change research status.');
     const values = this.values(input, true);
     if (!Object.keys(values).length) throw new BadRequestException('Provide at least one research field to update.');
     const updated = await this.prisma.researchRecord.updateMany({ where: { id, institutionId: actor.institutionId }, data: values as Prisma.ResearchRecordUpdateManyMutationInput });
