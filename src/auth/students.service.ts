@@ -151,12 +151,14 @@ export class StudentsService {
     const student = await this.scopedStudent(actor.institutionId, actor.id, actor.role, studentNumber);
     const data = await this.profileData(input, false); if (!Object.keys(data).length) throw new BadRequestException('Provide at least one student field to update.');
     if (data.programme) await this.validateProgramme(actor.institutionId, String(data.programme));
-    const programmeName = typeof data.programme === 'string' ? data.programme : student.programme;
-    const programme = (await this.programmeOptions(actor.institutionId)).find((item) => item.name === programmeName);
-    if (!programme) throw new BadRequestException('Choose a programme from the institution academic structure.');
-    if (programme.type === 'Professional') data.level = null;
-    else if (Object.hasOwn(data, 'level') && !data.level) throw new BadRequestException('Choose an academic level for this programme.');
-    else if (data.programme && !Object.hasOwn(data, 'level') && student.level === null) throw new BadRequestException('Choose an academic level for this programme.');
+    if (data.programme !== undefined || Object.hasOwn(data, 'level')) {
+      const programmeName = typeof data.programme === 'string' ? data.programme : student.programme;
+      const programme = (await this.programmeOptions(actor.institutionId)).find((item) => item.name === programmeName);
+      if (!programme) throw new BadRequestException('Choose a programme from the institution academic structure.');
+      if (programme.type === 'Professional') data.level = null;
+      else if (Object.hasOwn(data, 'level') && !data.level) throw new BadRequestException('Choose an academic level for this programme.');
+      else if (data.programme && !Object.hasOwn(data, 'level') && student.level === null) throw new BadRequestException('Choose an academic level for this programme.');
+    }
     try { return this.normalize(await this.prisma.student.update({ where: { id: student.id }, data: data as Prisma.StudentUpdateInput })); }
     catch (error) { return this.rethrowConflict(error); }
   }

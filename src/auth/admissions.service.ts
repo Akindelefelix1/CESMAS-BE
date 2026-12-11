@@ -332,9 +332,13 @@ export class AdmissionsService {
         const studentNumber = `CES/${academicYear}/${randomBytes(10).toString('hex').toUpperCase()}`;
         const email = current.email.trim().toLowerCase();
         const existingStudent = await tx.student.findFirst({ where: { institutionId: actor.institutionId, email: { equals: email, mode: 'insensitive' } }, select: { id: true } });
+        const academicConfig = await tx.institutionAcademicConfig.findUnique({ where: { institutionId: actor.institutionId }, select: { data: true } });
+        const structure = academicConfig?.data && typeof academicConfig.data === 'object' && !Array.isArray(academicConfig.data) ? academicConfig.data as Record<string, unknown> : {};
+        const configuredProgrammes = Array.isArray(structure.programmes) ? structure.programmes : [];
+        const isProfessionalProgramme = configuredProgrammes.some((item) => item && typeof item === 'object' && 'name' in item && item.name === current.programme && 'type' in item && item.type === 'Professional');
         const student = existingStudent ?? await tx.student.upsert({
           where: { institutionId_email: { institutionId: actor.institutionId, email } },
-          create: { institutionId: actor.institutionId, studentNumber, name: current.name, email, phone: current.phone, programme: current.programme, level: '100 Level', status: 'PENDING', entrySession: current.cycle.academicSession },
+          create: { institutionId: actor.institutionId, studentNumber, name: current.name, email, phone: current.phone, programme: current.programme, level: isProfessionalProgramme ? null : '100 Level', status: 'PENDING', entrySession: current.cycle.academicSession },
           update: {},
           select: { id: true },
         });
