@@ -54,8 +54,9 @@ export class CalendarService {
     const myAssignment = tutorAssignments.find((item) => item.tutorUserId === actor.id || (typeof item.tutorName === 'string' && item.tutorName.toLowerCase() === actor.name.toLowerCase()));
     const tutorProgrammes = myAssignment && Array.isArray(myAssignment.programmes) ? myAssignment.programmes.filter((item): item is string => typeof item === 'string') : [];
     const canManageCalendar = canCreateEvent && actor.role !== 'Class Tutor';
-    const ownCohort = student ? `${student.programme} · ${student.level}` : '';
-    const cohorts = [...new Set(students.filter((item) => canManageCalendar || (actor.role === 'Class Tutor' && tutorProgrammes.includes(item.programme)) || (actor.role === 'Student' && ownCohort === `${item.programme} · ${item.level}`)).map((item) => `${item.programme} · ${item.level}`))].sort();
+    const cohortName = (programme: string, level: string | null) => `${programme} · ${level ?? 'Professional programme'}`;
+    const ownCohort = student ? cohortName(student.programme, student.level) : '';
+    const cohorts = [...new Set(students.filter((item) => canManageCalendar || (actor.role === 'Class Tutor' && tutorProgrammes.includes(item.programme)) || (actor.role === 'Student' && ownCohort === cohortName(item.programme, item.level))).map((item) => cohortName(item.programme, item.level)))].sort();
     const sessions = [...new Set([...offerings.map((item) => item.academicSession), ...students.flatMap((item) => item.entrySession ? [item.entrySession] : [])])].sort().reverse();
     const month = Number(new Intl.DateTimeFormat('en', { timeZone: institution?.timezone ?? 'Africa/Lagos', month: 'numeric' }).format(new Date()));
     const year = Number(new Intl.DateTimeFormat('en', { timeZone: institution?.timezone ?? 'Africa/Lagos', year: 'numeric' }).format(new Date()));
@@ -70,7 +71,7 @@ export class CalendarService {
       programmes: canManageCalendar && Array.isArray(structure.programmes) ? structure.programmes : [],
       fixedLectureTimes: (canManageCalendar ? tutorAssignments : actor.role === 'Class Tutor' && myAssignment ? [myAssignment] : []).flatMap((assignment) => Array.isArray(assignment.fixedLectureTimes) ? assignment.fixedLectureTimes.filter((slot): slot is Record<string, unknown> => Boolean(slot && typeof slot === 'object')).map((slot) => ({ ...slot, tutorName: typeof assignment.tutorName === 'string' ? assignment.tutorName : 'Teaching staff' })) : []),
       staffGroups: canManageCalendar ? [...new Set(assignments.map((item) => item.role).filter((item): item is string => typeof item === 'string' && !['Applicant', 'Parent / Sponsor', 'Alumnus', 'Student'].includes(item)))].sort() : [],
-      myCohort: student ? `${student.programme} · ${student.level}` : '',
+      myCohort: student ? cohortName(student.programme, student.level) : '',
       currentSession, timeZone: institution?.timezone ?? 'Africa/Lagos',
       permissions: { canCreateEvent: canManageCalendar, canScheduleClass: canCreateEvent, canApprove, isClassTutor: actor.role === 'Class Tutor' },
     };
@@ -90,13 +91,13 @@ export class CalendarService {
       if (isManager) return true;
       if (actor.role === 'Class Tutor') return event.eventType === 'Class' && (event.createdById === actor.id || (event.status === 'Published' && tutorProgrammes.some((programme) => event.cohort.startsWith(`${programme} ·`))));
       if (event.status !== 'Published') return false;
-      if (event.eventType === 'Class') return actor.role === 'Student' && Boolean(student && event.cohort === `${student.programme} · ${student.level}`);
+      if (event.eventType === 'Class') return actor.role === 'Student' && Boolean(student && event.cohort === `${student.programme} · ${student.level ?? 'Professional programme'}`);
       if (event.scopeType === 'Institution-wide') return true;
       if (event.scopeType === 'Staff group') return event.scopeName === actor.role;
       if (!student) return false;
       if (event.scopeType === 'Academic session') return event.academicSession === student.entrySession || student.courseRegistrations.some((registration) => registration.offering.academicSession === event.academicSession);
       if (event.scopeType === 'Programme') return event.scopeName === student.programme;
-      if (event.scopeType === 'Cohort' || event.scopeType === 'Student group') return event.scopeName === `${student.programme} · ${student.level}` || event.cohort === `${student.programme} · ${student.level}`;
+      if (event.scopeType === 'Cohort' || event.scopeType === 'Student group') return event.scopeName === `${student.programme} · ${student.level ?? 'Professional programme'}` || event.cohort === `${student.programme} · ${student.level ?? 'Professional programme'}`;
       return this.matchesStructureScope(event, structure, student.programme);
     });
     return { events: visible.map((event) => this.serialize(event)), permissions: options.permissions };
@@ -161,8 +162,9 @@ export class CalendarService {
     if (!allDay && (!/^([01]\d|2[0-3]):[0-5]\d$/.test(startTime) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(endTime) || (startDate.getTime() === endDate.getTime() && endTime <= startTime))) throw new BadRequestException('Choose valid event times; the end time must follow the start time.');
     if (eventType === 'Class' && !cohort) throw new BadRequestException('Select the class cohort.');
     if (eventType === 'Class') {
-      const [programme, level] = cohort.split(' · ').map((part) => part.trim());
-      if (!programme || !level || !await this.prisma.student.findFirst({ where: { institutionId: actor.institutionId, programme, level, status: { notIn: ['WITHDRAWN', 'GRADUATED', 'INACTIVE'] } }, select: { id: true } })) throw new BadRequestException('Choose a cohort that has active students in this institution.');
+      const [programme, level] = cohort.split(/\s*[·•]\s*/).map((part) => part.trim());
+      const levelFilter = level === 'Professional programme' ? null : level ?? '';
+      if (!programme || !level || !await this.prisma.student.findFirst({ where: { institutionId: actor.institutionId, programme, level: levelFilter, status: { notIn: ['WITHDRAWN', 'GRADUATED', 'INACTIVE'] } }, select: { id: true } })) throw new BadRequestException('Choose a cohort that has active students in this institution.');
     }
     if (scopeType !== 'Institution-wide' && !scopeName) throw new BadRequestException(`Enter the ${scopeType.toLowerCase()} audience name.`);
     if (scopeType === 'Academic session') scopeName = academicSession;
@@ -180,7 +182,7 @@ export class CalendarService {
     const studentsWhere: Prisma.StudentWhereInput = { institutionId, status: { notIn: ['WITHDRAWN', 'GRADUATED', 'INACTIVE'] } };
     if (event.scopeType === 'Cohort' || event.scopeType === 'Student group') {
       const [programme, level] = event.scopeName.split(/\s*[·•]\s*/);
-      if (programme && level) { studentsWhere.programme = programme; studentsWhere.level = level; }
+      if (programme && level) { studentsWhere.programme = programme; studentsWhere.level = level === 'Professional programme' ? null : level; }
       else studentsWhere.programme = event.scopeName;
     } else if (event.scopeType === 'Programme') studentsWhere.programme = event.scopeName;
     else if (event.scopeType === 'Academic session') {

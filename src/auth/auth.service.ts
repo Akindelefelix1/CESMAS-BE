@@ -511,6 +511,8 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
       const departmentId = row.departmentId;
       if (unitId !== undefined && unitId !== null && unitId !== '' && (typeof unitId !== 'string' || !unitIds.has(unitId))) throw new BadRequestException('programmes.unitId refers to an unknown unit.');
       if (departmentId !== undefined && departmentId !== null && departmentId !== '' && (typeof departmentId !== 'string' || !departmentIds.has(departmentId))) throw new BadRequestException('programmes.departmentId refers to an unknown department.');
+      if (row.type !== undefined && row.type !== 'Academic' && row.type !== 'Professional') throw new BadRequestException('Programme type must be Academic or Professional.');
+      if (row.type === 'Professional' && (!Number.isInteger(row.durationValue) || Number(row.durationValue) < 1 || Number(row.durationValue) > 120 || (row.durationUnit !== 'Weeks' && row.durationUnit !== 'Months'))) throw new BadRequestException('Professional programmes need a duration of 1 to 120 weeks or months.');
     }
     for (const unit of unitRows) {
       const seen = new Set([unit.id]);

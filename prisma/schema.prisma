@@ -195,7 +195,7 @@ model Student {
   email                        String
   phone                        String?
   programme                    String
-  level                        String
+  level                        String?
   status                       String               @default("ACTIVE")
   outstandingBalance           Decimal?             @map("outstanding_balance") @db.Decimal(14, 2)
   dateOfBirth                  DateTime?            @map("date_of_birth") @db.Date
@@ -416,7 +416,7 @@ model CourseOffering {
   code            String
   title           String
   programme       String
-  level           String
+  level           String?
   academicSession String               @map("academic_session")
   semester        String
   credits         Int

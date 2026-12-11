@@ -33,10 +33,16 @@ export class RegistrationService {
     return new Set(Array.isArray(assignment?.programmes) ? assignment.programmes.filter((item): item is string => typeof item === 'string') : []);
   }
 
-  private async programmes(institutionId: string) {
+  private async programmeOptions(institutionId: string) {
     const config = await this.prisma.institutionAcademicConfig.findUnique({ where: { institutionId }, select: { data: true } });
     const data = config?.data && typeof config.data === 'object' && !Array.isArray(config.data) ? config.data as Record<string, unknown> : {};
-    return Array.isArray(data.programmes) ? [...new Set(data.programmes.flatMap((item) => item && typeof item === 'object' && 'name' in item && typeof item.name === 'string' ? [item.name.trim()] : []).filter(Boolean))].sort((a, b) => a.localeCompare(b)) : [];
+    const options = Array.isArray(data.programmes) ? data.programmes.flatMap((item) => {
+      if (!item || typeof item !== 'object' || !('name' in item) || typeof item.name !== 'string' || !item.name.trim()) return [];
+      const value = item as Record<string, unknown>;
+      if (value.type === 'Professional' && (!Number.isInteger(value.durationValue) || Number(value.durationValue) < 1 || !['Weeks', 'Months'].includes(String(value.durationUnit)))) return [];
+      return [{ name: item.name.trim(), type: value.type === 'Professional' ? 'Professional' : 'Academic', ...(value.type === 'Professional' ? { durationValue: Number(value.durationValue), durationUnit: value.durationUnit as 'Weeks' | 'Months' } : {}) }];
+    }) : [];
+    return [...new Map(options.map((item) => [item.name, item])).values()].sort((a, b) => a.name.localeCompare(b.name));
   }
 
   private async studentRecord(actor: Actor) {
@@ -71,8 +77,8 @@ export class RegistrationService {
 
   async dashboard(userId: string, query: Record<string, string>) {
     const actor = await this.actor(userId);
-    const [student, assigned, programmes, institution, academicConfig] = await Promise.all([
-      this.studentRecord(actor), this.assignedProgrammes(actor), this.programmes(actor.institutionId),
+    const [student, assigned, programmeOptions, institution, academicConfig] = await Promise.all([
+      this.studentRecord(actor), this.assignedProgrammes(actor), this.programmeOptions(actor.institutionId),
       this.prisma.institution.findUnique({ where: { id: actor.institutionId }, select: { timezone: true, academicYearStartMonth: true } }),
       this.prisma.institutionAcademicConfig.findUnique({ where: { institutionId: actor.institutionId }, select: { data: true } }),
     ]);
@@ -85,11 +91,11 @@ export class RegistrationService {
     const requestedLevel = query.level && query.level !== 'All levels' ? query.level : undefined;
     if (requestedLevel && !levels.includes(requestedLevel)) throw new BadRequestException('Choose a valid academic level.');
     const programme = student?.programme ?? requestedProgramme;
-    const level = student?.level ?? requestedLevel;
+    const level = student ? student.level : requestedLevel;
     if (assigned && requestedProgramme && !assigned.has(requestedProgramme)) throw new ForbiddenException('This programme is outside your tutor assignment.');
     const offeringWhere: Prisma.CourseOfferingWhereInput = {
       institutionId: actor.institutionId, academicSession, semester, isOpen: true,
-      ...(programme ? { programme } : assigned ? { programme: { in: [...assigned] } } : {}), ...(level ? { level } : {}),
+      ...(programme ? { programme } : assigned ? { programme: { in: [...assigned] } } : {}), ...(student ? { level: student.level } : level ? { level } : {}),
     };
     const [offerings, grouped, matchedCount, distinctStudents, allSessions, permission] = await Promise.all([
       this.prisma.courseOffering.findMany({ where: offeringWhere, orderBy: [{ programme: 'asc' }, { level: 'asc' }, { code: 'asc' }] }),
@@ -119,7 +125,8 @@ export class RegistrationService {
       offerings: offerings.map((offering) => this.normalizeOffering(offering, statsByOffering.get(offering.id))),
       registrations: registrations.map((row) => this.normalizeRegistration(row)),
       summary: { registrationCount: matchedCount, studentsRegistered: distinctStudents.length, totalCredits: student ? registrations.reduce((sum, row) => sum + row.offering.credits, 0) : offerings.reduce((sum, offering) => sum + offering.credits * (statsByOffering.get(offering.id)?.registered ?? 0), 0) },
-      programmes: assigned ? programmes.filter((name) => assigned.has(name)) : programmes,
+      programmes: assigned ? programmeOptions.filter((item) => assigned.has(item.name)).map((item) => item.name) : programmeOptions.map((item) => item.name),
+      programmeOptions: assigned ? programmeOptions.filter((item) => assigned.has(item.name)) : programmeOptions,
       levels, sessions, currentSession,
       permissions: { canManageCourses: actor.role === 'Institution Administrator' || (permission?.create ?? defaults?.create ?? false), canReview: permission?.approve ?? defaults?.approve ?? false, canExport: permission?.export ?? defaults?.export ?? false },
     };
@@ -130,7 +137,7 @@ export class RegistrationService {
     const code = typeof input?.code === 'string' ? input.code.trim().toUpperCase().replace(/\s+/g, ' ') : '';
     const title = typeof input?.title === 'string' ? input.title.trim() : '';
     const programme = typeof input?.programme === 'string' ? input.programme.trim() : '';
-    const level = typeof input?.level === 'string' ? input.level.trim() : '';
+    const requestedLevel = typeof input?.level === 'string' ? input.level.trim() : '';
     const academicSession = this.validateSession(input?.academicSession);
     const semester = typeof input?.semester === 'string' ? input.semester : '';
     const lecturer = typeof input?.lecturer === 'string' ? input.lecturer.trim() : '';
@@ -139,13 +146,16 @@ export class RegistrationService {
     const modes = Array.isArray(input?.studyModes) ? [...new Set(input.studyModes)] : [];
     if (code.length < 3 || code.length > 24 || !/^[A-Z0-9][A-Z0-9 .\-/]*$/.test(code)) throw new BadRequestException('Enter a valid course code.');
     if (title.length < 3 || title.length > 160) throw new BadRequestException('Course title must be 3 to 160 characters.');
-    if (level.length > 40 || !levels.includes(level)) throw new BadRequestException('Choose a valid academic level.');
     if (!semesters.includes(semester)) throw new BadRequestException('Choose a valid semester.');
     if (lecturer.length > 120) throw new BadRequestException('Lecturer name cannot exceed 120 characters.');
     if (!Number.isSafeInteger(credits) || (credits as number) < 1 || (credits as number) > 10) throw new BadRequestException('Credit units must be a whole number from 1 to 10.');
     if (!Number.isSafeInteger(capacity) || (capacity as number) < 1 || (capacity as number) > 100_000) throw new BadRequestException('Seat capacity must be a whole number from 1 to 100,000.');
     if (!modes.length || modes.some((mode) => !studyModes.includes(mode as string))) throw new BadRequestException('Choose at least one valid study mode.');
-    if (!(await this.programmes(actor.institutionId)).includes(programme)) throw new BadRequestException('Choose a programme from the institution academic structure.');
+    const programmeOption = (await this.programmeOptions(actor.institutionId)).find((item) => item.name === programme);
+    if (!programmeOption) throw new BadRequestException('Choose a programme from the institution academic structure.');
+    const level = programmeOption.type === 'Professional' ? null : requestedLevel;
+    if (programmeOption.type === 'Professional' && requestedLevel) throw new BadRequestException('Professional programme courses cannot be assigned an academic level.');
+    if (programmeOption.type !== 'Professional' && (requestedLevel.length > 40 || !levels.includes(requestedLevel))) throw new BadRequestException('Choose a valid academic level.');
     try {
       const offering = await this.prisma.courseOffering.create({ data: { institutionId: actor.institutionId, code, title, programme, level, academicSession, semester, credits: credits as number, capacity: capacity as number, lecturer, studyModes: modes } });
       return this.normalizeOffering(offering);
