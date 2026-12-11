@@ -47,6 +47,7 @@ model Institution {
   financeInvoices        FinanceInvoice[]
   financeTransactions    FinanceTransaction[]
   students               Student[]
+  studentProfileChangeRequests StudentProfileChangeRequest[]
   defermentRequests      StudentDefermentRequest[]
   counsellingCategories  CounsellingCategory[]
   counsellingRequests    CounsellingRequest[]
@@ -221,6 +222,7 @@ model Student {
   defermentRequests            StudentDefermentRequest[]
   counsellingRequests          CounsellingRequest[]
   officeHourBookings          OfficeHourBooking[]
+  profileChangeRequests       StudentProfileChangeRequest[]
 
   @@unique([institutionId, studentNumber])
   @@unique([institutionId, email])
@@ -231,6 +233,29 @@ model Student {
   @@index([email(ops: raw("gin_trgm_ops"))], type: Gin, map: "students_email_trgm_idx")
   @@index([programme(ops: raw("gin_trgm_ops"))], type: Gin, map: "students_programme_trgm_idx")
   @@map("students")
+}
+
+model StudentProfileChangeRequest {
+  id             String      @id @default(uuid()) @db.Uuid
+  institutionId  String      @map("institution_id") @db.Uuid
+  institution    Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  studentId      String      @map("student_id") @db.Uuid
+  student        Student     @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  requestedById  String      @map("requested_by_id") @db.Uuid
+  changes        Json        @db.JsonB
+  previousValues Json        @map("previous_values") @db.JsonB
+  reason         String      @db.Text
+  status         String      @default("PENDING")
+  reviewedById   String?     @map("reviewed_by_id") @db.Uuid
+  reviewedByName String?     @map("reviewed_by_name")
+  decisionNote   String?     @map("decision_note") @db.Text
+  submittedAt    DateTime    @default(now()) @map("submitted_at")
+  reviewedAt     DateTime?   @map("reviewed_at")
+  updatedAt      DateTime    @updatedAt @map("updated_at")
+
+  @@index([institutionId, status, submittedAt])
+  @@index([institutionId, studentId, submittedAt])
+  @@map("student_profile_change_requests")
 }
 
 model StudentDefermentRequest {

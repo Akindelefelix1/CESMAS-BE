@@ -12,6 +12,113 @@ const optionalTextFields = ['phone', 'gender', 'faculty', 'entrySession', 'advis
 export class StudentsService {
   constructor(private readonly prisma: PrismaService) {}
 
+  private async profileRequestActor(userId: string, reviewer = false, allowReviewerList = false) {
+    const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { id: true, institutionId: true, email: true, name: true, role: true, active: true } });
+    if (!user?.active) throw new UnauthorizedException();
+    if (reviewer) {
+      const permission = await this.prisma.institutionRolePermission.findUnique({ where: { institutionId_role_modulePath: { institutionId: user.institutionId, role: user.role, modulePath: '/students' } }, select: { approve: true } });
+      const defaultPermission = defaultPermissions(user.role).find((item) => item.path === '/students');
+      if (!(permission?.approve ?? defaultPermission?.approve ?? false)) throw new ForbiddenException('Your role cannot review student profile changes.');
+    } else if (user.role !== 'Student' && !allowReviewerList) throw new ForbiddenException('Only students can submit profile changes.');
+    return user;
+  }
+
+  private async profileChangeRequestView(request: any) {
+    return { id: request.id, studentId: request.student.studentNumber, studentName: request.student.name, studentEmail: request.student.email, programme: request.student.programme, level: request.student.level, changes: request.changes, reason: request.reason, status: request.status, submittedAt: request.submittedAt.toISOString(), reviewedAt: request.reviewedAt?.toISOString() ?? null, reviewedByName: request.reviewedByName, decisionNote: request.decisionNote, currentProfile: request.previousValues ?? { name: request.student.name, email: request.student.email, phone: request.student.phone, dateOfBirth: request.student.dateOfBirth?.toISOString().slice(0, 10) ?? null, gender: request.student.gender, residence: request.student.residence, emergencyContactName: request.student.emergencyContactName, emergencyContactRelationship: request.student.emergencyContactRelationship, emergencyContactPhone: request.student.emergencyContactPhone } };
+  }
+
+  async listProfileChangeRequests(userId: string, status?: string) {
+    const actor = await this.profileRequestActor(userId, false, true);
+    if (actor.role === 'Student') {
+      const student = await this.prisma.student.findFirst({ where: { institutionId: actor.institutionId, email: { equals: actor.email, mode: 'insensitive' } }, select: { id: true } });
+      if (!student) throw new NotFoundException('Your student record is not linked to this account. Contact your institution administrator.');
+      const requests = await this.prisma.studentProfileChangeRequest.findMany({ where: { institutionId: actor.institutionId, studentId: student.id }, include: { student: true }, orderBy: { submittedAt: 'desc' }, take: 50 });
+      return { currentProfile: this.normalize(await this.prisma.student.findUniqueOrThrow({ where: { id: student.id } })), requests: requests.map((request) => this.profileChangeRequestView(request)) };
+    }
+    await this.profileRequestActor(userId, true);
+    const validStatus = status && status !== 'All' ? status.toUpperCase() : undefined;
+    if (validStatus && !['PENDING', 'APPROVED', 'REJECTED'].includes(validStatus)) throw new BadRequestException('Choose a valid request status.');
+    const requests = await this.prisma.studentProfileChangeRequest.findMany({ where: { institutionId: actor.institutionId, ...(validStatus ? { status: validStatus } : {}) }, include: { student: true }, orderBy: { submittedAt: 'desc' }, take: 200 });
+    return { requests: requests.map((request) => this.profileChangeRequestView(request)) };
+  }
+
+  async submitProfileChangeRequest(userId: string, input: Record<string, unknown>) {
+    const actor = await this.profileRequestActor(userId);
+    const student = await this.prisma.student.findFirst({ where: { institutionId: actor.institutionId, email: { equals: actor.email, mode: 'insensitive' } } });
+    if (!student) throw new NotFoundException('Your student record is not linked to this account. Contact your institution administrator.');
+    const allowed = ['name', 'email', 'phone', 'dateOfBirth', 'gender', 'residence', 'emergencyContactName', 'emergencyContactRelationship', 'emergencyContactPhone'];
+    const changesInput = input.changes && typeof input.changes === 'object' && !Array.isArray(input.changes) ? input.changes as Record<string, unknown> : {};
+    const submitted = Object.fromEntries(Object.entries(changesInput).filter(([key]) => allowed.includes(key)));
+    if (!Object.keys(submitted).length || Object.keys(submitted).length !== Object.keys(changesInput).length) throw new BadRequestException('Submit at least one supported profile field.');
+    const normalizedChanges = await this.profileData(submitted, false);
+    const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
+    if (reason.length < 5 || reason.length > 1000) throw new BadRequestException('Explain your requested changes in 5 to 1000 characters.');
+    try {
+      const request = await this.prisma.$transaction(async (tx) => {
+        await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "students" WHERE "id" = ${student.id}::uuid FOR UPDATE`);
+        const currentStudent = await tx.student.findUniqueOrThrow({ where: { id: student.id } });
+        const currentUser = await tx.user.findUniqueOrThrow({ where: { id: actor.id }, select: { institutionId: true, email: true, role: true } });
+        if (currentUser.role !== 'Student' || currentUser.institutionId !== actor.institutionId || currentStudent.email.toLowerCase() !== currentUser.email.toLowerCase()) throw new ConflictException('Your student record is no longer linked to this sign-in. Contact your institution administrator.');
+        const changes = { ...normalizedChanges };
+        for (const [key, value] of Object.entries(changes)) {
+          const oldValue = currentStudent[key as keyof typeof currentStudent] ?? null;
+          const unchanged = key === 'dateOfBirth' && oldValue instanceof Date && value instanceof Date
+            ? oldValue.toISOString().slice(0, 10) === value.toISOString().slice(0, 10)
+            : (oldValue ?? '') === (value ?? '');
+          if (unchanged) delete changes[key];
+        }
+        if (!Object.keys(changes).length) throw new BadRequestException('Your proposed details match the current profile.');
+        const pending = await tx.studentProfileChangeRequest.findFirst({ where: { studentId: student.id, status: 'PENDING' }, select: { id: true } });
+        if (pending) throw new ConflictException('You already have a profile change request awaiting review.');
+        const previousValues = Object.fromEntries(Object.keys(changes).map((key) => { const value = currentStudent[key as keyof typeof currentStudent]; return [key, value instanceof Date ? value.toISOString().slice(0, 10) : value ?? null]; }));
+        return tx.studentProfileChangeRequest.create({ data: { institutionId: actor.institutionId, studentId: student.id, requestedById: actor.id, changes: changes as Prisma.InputJsonValue, previousValues: previousValues as Prisma.InputJsonValue, reason }, include: { student: true } });
+      });
+      return this.profileChangeRequestView(request);
+    } catch (error) {
+      if (error && typeof error === 'object' && 'code' in error && error.code === 'P2002') throw new ConflictException('You already have a profile change request awaiting review.');
+      throw error;
+    }
+  }
+
+  async reviewProfileChangeRequest(userId: string, requestId: string, input: Record<string, unknown>) {
+    const actor = await this.profileRequestActor(userId, true);
+    const decision = typeof input.decision === 'string' ? input.decision.toUpperCase() : '';
+    if (!['APPROVED', 'REJECTED'].includes(decision)) throw new BadRequestException('Choose approve or reject.');
+    const decisionNote = typeof input.decisionNote === 'string' ? input.decisionNote.trim() : '';
+    if (decision === 'REJECTED' && decisionNote.length < 3) throw new BadRequestException('Add a short reason when rejecting a request.');
+    const request = await this.prisma.studentProfileChangeRequest.findFirst({ where: { id: requestId, institutionId: actor.institutionId }, include: { student: true } });
+    if (!request) throw new NotFoundException('Profile change request not found.');
+    if (request.status !== 'PENDING') throw new ConflictException('This profile change request has already been reviewed.');
+    try {
+      const updated = await this.prisma.$transaction(async (tx) => {
+        const claimed = await tx.studentProfileChangeRequest.updateMany({ where: { id: request.id, status: 'PENDING' }, data: { status: decision, reviewedById: actor.id, reviewedByName: actor.name, decisionNote: decisionNote || null, reviewedAt: new Date() } });
+        if (claimed.count !== 1) throw new ConflictException('This profile change request has already been reviewed.');
+        if (decision === 'APPROVED') {
+          await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "students" WHERE "id" = ${request.studentId}::uuid FOR UPDATE`);
+          const currentStudent = await tx.student.findUniqueOrThrow({ where: { id: request.studentId } });
+          const changes = request.changes as Record<string, unknown>;
+          const previousValues = request.previousValues as Record<string, unknown>;
+          for (const key of Object.keys(changes)) {
+            const liveValue = currentStudent[key as keyof typeof currentStudent];
+            const actual = liveValue instanceof Date ? liveValue.toISOString().slice(0, 10) : liveValue ?? null;
+            if (actual !== (previousValues[key] ?? null)) throw new ConflictException('This student profile changed after the request was submitted. Ask the student to review and resubmit the request.');
+          }
+          const studentChanges = await this.profileData(changes, false);
+          await tx.student.update({ where: { id: request.studentId }, data: studentChanges as Prisma.StudentUpdateInput });
+          if (typeof studentChanges.email === 'string' || typeof studentChanges.name === 'string') {
+            const accountUpdate = await tx.user.updateMany({ where: { institutionId: actor.institutionId, role: 'Student', email: { equals: request.student.email, mode: 'insensitive' } }, data: { ...(typeof studentChanges.email === 'string' ? { email: studentChanges.email } : {}), ...(typeof studentChanges.name === 'string' ? { name: studentChanges.name } : {}) } });
+            if (accountUpdate.count !== 1) throw new ConflictException('The linked student sign-in account could not be updated. No profile details were changed.');
+          }
+        }
+        return tx.studentProfileChangeRequest.findUniqueOrThrow({ where: { id: request.id }, include: { student: true } });
+      });
+      return this.profileChangeRequestView(updated);
+    } catch (error) {
+      if (error && typeof error === 'object' && 'code' in error && error.code === 'P2002') throw new ConflictException('An account already uses the requested email address.');
+      return this.rethrowConflict(error);
+    }
+  }
+
   private async actor(userId: string, action: 'view' | 'create' | 'export') {
     const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { id: true, institutionId: true, active: true, role: true } });
     if (!user?.active) throw new UnauthorizedException();
@@ -23,8 +130,8 @@ export class StudentsService {
     return user;
   }
 
-  private async hasPermission(institutionId: string, role: string, action: 'create' | 'export') {
-    const override = await this.prisma.institutionRolePermission.findUnique({ where: { institutionId_role_modulePath: { institutionId, role, modulePath: '/students' } }, select: { create: true, export: true } });
+  private async hasPermission(institutionId: string, role: string, action: 'create' | 'export' | 'approve') {
+    const override = await this.prisma.institutionRolePermission.findUnique({ where: { institutionId_role_modulePath: { institutionId, role, modulePath: '/students' } }, select: { create: true, export: true, approve: true } });
     return (override ?? defaultPermissions(role).find((item) => item.path === '/students'))?.[action] ?? false;
   }
 
@@ -76,8 +183,8 @@ export class StudentsService {
       this.programmeOptions(actor.institutionId),
     ]);
     const permissions = actor.role === 'Institution Administrator'
-      ? { canManage: true, canExport: true }
-      : { canManage: await this.hasPermission(actor.institutionId, actor.role, 'create'), canExport: await this.hasPermission(actor.institutionId, actor.role, 'export') };
+      ? { canManage: true, canExport: true, canReviewProfileChanges: true }
+      : { canManage: await this.hasPermission(actor.institutionId, actor.role, 'create'), canExport: await this.hasPermission(actor.institutionId, actor.role, 'export'), canReviewProfileChanges: await this.hasPermission(actor.institutionId, actor.role, 'approve') };
     const availableProgrammes = allowedProgrammes ? programmeOptions.filter((item) => allowedProgrammes.has(item.name)) : programmeOptions;
     return { students: students.map((student) => this.normalize(student)), total, page, pageSize, totalPages: Math.ceil(total / pageSize), summary: { total: overallTotal, active, pending }, programmes: availableProgrammes.map((item) => item.name), programmeOptions: availableProgrammes, permissions };
   }
@@ -159,7 +266,16 @@ export class StudentsService {
       else if (Object.hasOwn(data, 'level') && !data.level) throw new BadRequestException('Choose an academic level for this programme.');
       else if (data.programme && !Object.hasOwn(data, 'level') && student.level === null) throw new BadRequestException('Choose an academic level for this programme.');
     }
-    try { return this.normalize(await this.prisma.student.update({ where: { id: student.id }, data: data as Prisma.StudentUpdateInput })); }
+    try {
+      const updated = await this.prisma.$transaction(async (tx) => {
+        const saved = await tx.student.update({ where: { id: student.id }, data: data as Prisma.StudentUpdateInput });
+        if (typeof data.email === 'string' || typeof data.name === 'string') {
+          await tx.user.updateMany({ where: { institutionId: actor.institutionId, role: 'Student', email: { equals: student.email, mode: 'insensitive' } }, data: { ...(typeof data.email === 'string' ? { email: data.email } : {}), ...(typeof data.name === 'string' ? { name: data.name } : {}) } });
+        }
+        return saved;
+      });
+      return this.normalize(updated);
+    }
     catch (error) { return this.rethrowConflict(error); }
   }
 

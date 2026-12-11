@@ -10,6 +10,9 @@ import { StudentsService } from './students.service';
 export class StudentsController {
   constructor(private readonly students: StudentsService) {}
 
+  @Get('profile-change-requests') listProfileChangeRequests(@Req() request: AuthenticatedRequest, @Query('status') status?: string) { return this.students.listProfileChangeRequests(request.authUser.sub, status); }
+  @Post('profile-change-requests') submitProfileChangeRequest(@Req() request: AuthenticatedRequest, @Body() body: Record<string, unknown>) { return this.students.submitProfileChangeRequest(request.authUser.sub, body); }
+  @Patch('profile-change-requests/:requestId') reviewProfileChangeRequest(@Req() request: AuthenticatedRequest, @Param('requestId') requestId: string, @Body() body: Record<string, unknown>) { return this.students.reviewProfileChangeRequest(request.authUser.sub, requestId, body); }
   @Get() list(@Req() request: AuthenticatedRequest, @Query() query: Record<string, string>) { return this.students.list(request.authUser.sub, query); }
   @Get(':studentNumber') get(@Req() request: AuthenticatedRequest, @Param('studentNumber') studentNumber: string) { return this.students.get(request.authUser.sub, studentNumber); }
   @Post() create(@Req() request: AuthenticatedRequest, @Body() body: Record<string, unknown>) { return this.students.create(request.authUser.sub, body); }
