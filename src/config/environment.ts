@@ -16,6 +16,7 @@ class EnvironmentVariables {
   @IsOptional() @IsString() ZOHO_MAIL_API_TOKEN?: string;
   @IsOptional() @IsUrl() ZOHO_MAIL_API_URL?: string;
   @IsOptional() @IsEmail() ZOHO_MAIL_FROM?: string;
+  @IsOptional() @IsEmail() SUPER_ADMIN_EMAIL?: string;
   @IsOptional() @IsString() ZOHO_MAIL_FROM_NAME?: string;
   @IsOptional() @IsString() ZOHO_MAIL_CLIENT_ID?: string;
   @IsOptional() @IsString() ZOHO_MAIL_CLIENT_SECRET?: string;

@@ -1,8 +1,10 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
-import { randomBytes } from 'node:crypto';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
+import { createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
+import { ConfigService } from '@nestjs/config';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service';
 import { defaultPermissions } from './role-permissions';
+import { EmailService } from './email.service';
 
 const validStatuses = ['ACTIVE', 'PENDING', 'ON_LEAVE'] as const;
 const validLevels = ['100 Level', '200 Level', '300 Level', '400 Level', '500 Level', '600 Level', 'Postgraduate'];
@@ -10,7 +12,7 @@ const optionalTextFields = ['phone', 'gender', 'faculty', 'entrySession', 'advis
 
 @Injectable()
 export class StudentsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService, private readonly email: EmailService, private readonly config: ConfigService) {}
 
   private async profileRequestActor(userId: string, reviewer = false, allowReviewerList = false) {
     const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { id: true, institutionId: true, email: true, name: true, role: true, active: true } });
@@ -120,7 +122,7 @@ export class StudentsService {
   }
 
   private async actor(userId: string, action: 'view' | 'create' | 'export') {
-    const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { id: true, institutionId: true, active: true, role: true } });
+    const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { id: true, institutionId: true, active: true, role: true, name: true } });
     if (!user?.active) throw new UnauthorizedException();
     if (user.role !== 'Institution Administrator') {
       const override = await this.prisma.institutionRolePermission.findUnique({ where: { institutionId_role_modulePath: { institutionId: user.institutionId, role: user.role, modulePath: '/students' } }, select: { view: true, create: true, export: true } });
@@ -198,7 +200,8 @@ export class StudentsService {
 
   async get(userId: string, studentNumber: string) {
     const actor = await this.actor(userId, 'view');
-    return this.normalize(await this.scopedStudent(actor.institutionId, actor.id, actor.role, studentNumber));
+    const [student, institution] = await Promise.all([this.scopedStudent(actor.institutionId, actor.id, actor.role, studentNumber), this.prisma.institution.findUnique({ where: { id: actor.institutionId }, select: { name: true } })]);
+    return { ...this.normalize(student), institutionName: institution?.name ?? 'Institution' };
   }
 
   private requiredText(input: Record<string, unknown>, field: string, label: string, min = 1, max = 180) {
@@ -280,20 +283,80 @@ export class StudentsService {
   }
 
   async remove(userId: string, studentNumber: string) {
-    const actor = await this.actor(userId, 'create'); const student = await this.scopedStudent(actor.institutionId, actor.id, actor.role, studentNumber);
-    await this.prisma.student.delete({ where: { id: student.id } }); return { success: true };
+    void studentNumber;
+    await this.actor(userId, 'create');
+    throw new ForbiddenException('Request a super administrator email confirmation code before deleting student records.');
   }
 
   async removeMany(userId: string, input: Record<string, unknown>) {
-    const actor = await this.actor(userId, 'create'); const ids = input && Array.isArray(input.ids) ? [...new Set(input.ids.filter((id): id is string => typeof id === 'string' && id.length > 0))] : [];
-    if (!ids.length || ids.length > 100) throw new BadRequestException('Select between 1 and 100 student records.');
+    void input;
+    await this.actor(userId, 'create');
+    throw new ForbiddenException('Request a super administrator email confirmation code before deleting student records.');
+  }
+
+  private deletionCodeHash(challengeId: string, code: string) {
+    return createHmac('sha256', this.config.getOrThrow<string>('JWT_ACCESS_SECRET')).update(`${challengeId}:${code}`).digest('hex');
+  }
+
+  private maskEmail(value: string) {
+    const [local, domain] = value.split('@');
+    return `${(local ?? '').slice(0, 1)}${'*'.repeat(Math.max(3, (local ?? '').length - 1))}@${domain ?? ''}`;
+  }
+
+  async requestDeletionConfirmation(userId: string, input: Record<string, unknown>) {
+    const actor = await this.actor(userId, 'create');
+    const emailAddress = this.config.get<string>('SUPER_ADMIN_EMAIL')?.trim();
+    if (!emailAddress) throw new ServiceUnavailableException('Set SUPER_ADMIN_EMAIL before student records can be deleted.');
+    const studentNumbers = input && Array.isArray(input.studentNumbers) ? [...new Set(input.studentNumbers.filter((id): id is string => typeof id === 'string').map((id) => id.trim()).filter(Boolean))] : [];
+    if (!studentNumbers.length || studentNumbers.length > 100) throw new BadRequestException('Select between 1 and 100 student records.');
+    if (studentNumbers.some((number) => number.length > 120)) throw new BadRequestException('One or more student IDs are invalid.');
+    const now = new Date();
+    const recent = await this.prisma.studentDeletionChallenge.findFirst({ where: { requesterId: actor.id, consumedAt: null, attempts: { lt: 5 }, expiresAt: { gt: now }, createdAt: { gt: new Date(now.getTime() - 60_000) } }, select: { id: true } });
+    if (recent) throw new ConflictException('A deletion code was sent recently. Wait one minute before requesting another.');
     const allowedProgrammes = actor.role === 'Class Tutor' ? await this.tutorProgrammes(actor.institutionId, actor.id) : null;
-    const scope = { institutionId: actor.institutionId, studentNumber: { in: ids }, ...(allowedProgrammes ? { programme: { in: [...allowedProgrammes] } } : {}) };
-    return this.prisma.$transaction(async (transaction) => {
-      const found = await transaction.student.findMany({ where: scope, select: { studentNumber: true } });
-      if (found.length !== ids.length) throw new NotFoundException('One or more selected student records were not found.');
-      const result = await transaction.student.deleteMany({ where: scope });
-      return { success: true, deleted: result.count };
+    const scope = { institutionId: actor.institutionId, studentNumber: { in: studentNumbers }, ...(allowedProgrammes ? { programme: { in: [...allowedProgrammes] } } : {}) };
+    const found = await this.prisma.student.findMany({ where: scope, select: { id: true, studentNumber: true } });
+    if (found.length !== studentNumbers.length) throw new NotFoundException('One or more selected student records were not found or are outside your assigned programme scope.');
+    const invoices = await this.prisma.financeInvoice.count({ where: { studentId: { in: found.map((student) => student.id) } } });
+    if (invoices) throw new ConflictException('These student records have finance invoices. They must remain available to preserve financial history.');
+    await this.prisma.studentDeletionChallenge.deleteMany({ where: { requesterId: actor.id } });
+    const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+    const challengeId = randomUUID();
+    const challenge = await this.prisma.studentDeletionChallenge.create({ data: { id: challengeId, requesterId: actor.id, institutionId: actor.institutionId, studentNumbers: studentNumbers as Prisma.InputJsonValue, codeHash: this.deletionCodeHash(challengeId, code), expiresAt: new Date(now.getTime() + 10 * 60_000) } });
+    const institution = await this.prisma.institution.findUnique({ where: { id: actor.institutionId }, select: { name: true } });
+    try { await this.email.sendStudentDeletionConfirmationCode(emailAddress, institution?.name ?? 'Institution', actor.name, studentNumbers, code); }
+    catch (error) { await this.prisma.studentDeletionChallenge.delete({ where: { id: challenge.id } }); throw error; }
+    return { challengeId: challenge.id, recipient: this.maskEmail(emailAddress), expiresAt: challenge.expiresAt.toISOString(), recordCount: studentNumbers.length };
+  }
+
+  async confirmDeletion(userId: string, challengeId: string, input: Record<string, unknown>) {
+    const actor = await this.actor(userId, 'create');
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(challengeId)) throw new BadRequestException('Request a new deletion confirmation code.');
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new BadRequestException('Enter the deletion confirmation code.');
+    const code = typeof input.code === 'string' ? input.code.trim() : '';
+    if (!/^\d{6}$/.test(code)) throw new BadRequestException('Enter the six-digit confirmation code.');
+    const challenge = await this.prisma.studentDeletionChallenge.findFirst({ where: { id: challengeId, requesterId: actor.id, institutionId: actor.institutionId, consumedAt: null, expiresAt: { gt: new Date() }, attempts: { lt: 5 } } });
+    if (!challenge) throw new ConflictException('This deletion confirmation expired or is locked. Request a new code.');
+    const expected = Buffer.from(challenge.codeHash, 'hex');
+    const actual = Buffer.from(this.deletionCodeHash(challenge.id, code), 'hex');
+    if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) {
+      const attempt = await this.prisma.studentDeletionChallenge.updateMany({ where: { id: challenge.id, consumedAt: null, attempts: { lt: 5 } }, data: { attempts: { increment: 1 } } });
+      if (attempt.count && challenge.attempts + 1 >= 5) throw new ConflictException('This deletion confirmation expired or is locked. Request a new code.');
+      throw new BadRequestException('The confirmation code is incorrect. Check the super administrator email and try again.');
+    }
+    const studentNumbers = Array.isArray(challenge.studentNumbers) ? challenge.studentNumbers.filter((value): value is string => typeof value === 'string') : [];
+    if (!studentNumbers.length) throw new ConflictException('This deletion request is invalid. Request a new code.');
+    return this.prisma.$transaction(async (tx) => {
+      const claimed = await tx.studentDeletionChallenge.updateMany({ where: { id: challenge.id, requesterId: actor.id, institutionId: actor.institutionId, consumedAt: null, expiresAt: { gt: new Date() }, attempts: { lt: 5 }, codeHash: challenge.codeHash }, data: { consumedAt: new Date() } });
+      if (claimed.count !== 1) throw new ConflictException('This code has already been used or expired. Request a new code.');
+      const allowedProgrammes = actor.role === 'Class Tutor' ? await this.tutorProgrammes(actor.institutionId, actor.id) : null;
+      const scope = { institutionId: actor.institutionId, studentNumber: { in: studentNumbers }, ...(allowedProgrammes ? { programme: { in: [...allowedProgrammes] } } : {}) };
+      const found = await tx.student.findMany({ where: scope, select: { id: true, studentNumber: true, email: true } });
+      if (found.length !== studentNumbers.length) throw new NotFoundException('One or more selected student records are no longer available in your scope.');
+      if (await tx.financeInvoice.count({ where: { studentId: { in: found.map((student) => student.id) } } })) throw new ConflictException('These student records have finance invoices. They must remain available to preserve financial history.');
+      const deleted = await tx.student.deleteMany({ where: scope });
+      await tx.user.updateMany({ where: { institutionId: actor.institutionId, role: 'Student', OR: found.map((student) => ({ email: { equals: student.email, mode: 'insensitive' as const } })) }, data: { active: false, refreshHash: null } });
+      return { success: true, deleted: deleted.count };
     });
   }
 }

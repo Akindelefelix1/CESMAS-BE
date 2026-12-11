@@ -68,6 +68,18 @@ export class EmailService {
     }
   }
 
+  async sendStudentDeletionConfirmationCode(email: string, institutionName: string, requesterName: string, studentNumbers: string[], code: string): Promise<void> {
+    const apiUrl = this.config.get<string>('ZOHO_MAIL_API_URL')?.trim();
+    const from = this.config.get<string>('ZOHO_MAIL_FROM')?.trim();
+    const fromName = this.config.get<string>('ZOHO_MAIL_FROM_NAME')?.trim();
+    if (!apiUrl || !from || !fromName || !this.isConfigured()) throw new ServiceUnavailableException('Email delivery is not configured; student deletion cannot be confirmed.');
+    const safe = (value: string) => this.escapeHtml(value);
+    const payload = { fromAddress: from, toAddress: email, subject: `Student deletion confirmation · ${institutionName.replace(/[\r\n]/g, ' ')}`, content: `<p>A student record deletion was requested for <strong>${safe(institutionName)}</strong>.</p><p><strong>Requested by:</strong> ${safe(requesterName)}</p><p><strong>Student record${studentNumbers.length === 1 ? '' : 's'}:</strong> ${studentNumbers.map(safe).join(', ')}</p><p>Enter this confirmation code in CESMAS to authorize the deletion:</p><p style="font-size:26px;font-weight:bold;letter-spacing:6px">${code}</p><p>This code expires in 10 minutes and can be used once. If you did not expect this request, do not share the code.</p><p>Regards,<br><strong>${safe(fromName)}</strong></p>`, mailFormat: 'html', askReceipt: 'no' };
+    let response = await this.send(apiUrl, await this.getAccessToken(), payload);
+    if (response.status === 401 && this.hasRefreshConfig()) response = await this.send(apiUrl, await this.refreshAccessToken(), payload);
+    if (!response.ok) { this.logger.error(`Zoho Mail API returned HTTP ${response.status} while sending a student deletion confirmation`); throw new ServiceUnavailableException('The student deletion code could not be emailed to the super administrator.'); }
+  }
+
   async sendInstitutionInvitation(email: string, institutionName: string, inviterName: string, role: string, token: string): Promise<void> {
     const apiUrl = this.config.get<string>('ZOHO_MAIL_API_URL')?.trim();
     const from = this.config.get<string>('ZOHO_MAIL_FROM')?.trim();

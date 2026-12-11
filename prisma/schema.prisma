@@ -54,6 +54,7 @@ model Institution {
   officeHourSlots        OfficeHourSlot[]
   officeHourBookings     OfficeHourBooking[]
   libraryResources      LibraryResource[]
+  researchRecords       ResearchRecord[]
   reports               InstitutionReport[]
   courseOfferings        CourseOffering[]
   courseRegistrations    CourseRegistration[]
@@ -258,6 +259,22 @@ model StudentProfileChangeRequest {
   @@map("student_profile_change_requests")
 }
 
+model StudentDeletionChallenge {
+  id           String   @id @default(uuid()) @db.Uuid
+  requesterId  String   @map("requester_id") @db.Uuid
+  institutionId String  @map("institution_id") @db.Uuid
+  studentNumbers Json   @map("student_numbers") @db.JsonB
+  codeHash     String   @map("code_hash")
+  expiresAt    DateTime @map("expires_at")
+  attempts     Int      @default(0)
+  consumedAt   DateTime? @map("consumed_at")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@index([requesterId, createdAt])
+  @@index([expiresAt])
+  @@map("student_deletion_challenges")
+}
+
 model StudentDefermentRequest {
   id              String      @id @default(uuid()) @db.Uuid
   institutionId   String      @map("institution_id") @db.Uuid
@@ -353,6 +370,28 @@ model LibraryResource {
   @@index([description(ops: raw("gin_trgm_ops"))], type: Gin, map: "library_resources_description_trgm_idx")
   @@index([programme(ops: raw("gin_trgm_ops"))], type: Gin, map: "library_resources_programme_trgm_idx")
   @@map("library_resources")
+}
+
+model ResearchRecord {
+  id            String      @id @default(uuid()) @db.Uuid
+  institutionId String      @map("institution_id") @db.Uuid
+  institution   Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  reference     String
+  kind          String      @default("PROJECT")
+  title         String
+  lead          String
+  researchArea  String      @map("research_area")
+  details       String      @default("") @db.Text
+  status        String      @default("ACTIVE")
+  createdById   String      @map("created_by_id") @db.Uuid
+  createdByName String      @map("created_by_name")
+  createdAt     DateTime    @default(now()) @map("created_at")
+  updatedAt     DateTime    @updatedAt @map("updated_at")
+
+  @@unique([institutionId, reference])
+  @@index([institutionId, kind, updatedAt])
+  @@index([institutionId, status, updatedAt])
+  @@map("research_records")
 }
 
 model InstitutionReport {

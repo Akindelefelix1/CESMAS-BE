@@ -91,6 +91,7 @@ export class LibraryService {
   async upload(userId: string, file: LibraryUploadFile | undefined, input: Record<string, unknown>) {
     const actor = await this.actor(userId);
     if (!await this.permission(actor, 'view') || !await this.permission(actor, 'create')) throw new ForbiddenException('Your role does not have permission to add e-library resources.');
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new BadRequestException('Provide valid learning resource details.');
     if (!file?.buffer?.length) throw new BadRequestException('Choose a file to upload.');
     if (file.size > 20 * 1024 * 1024) throw new BadRequestException('Files must be 20 MB or smaller.');
     const allowed: Record<string, string[]> = {
