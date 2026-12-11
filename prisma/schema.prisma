@@ -335,6 +335,9 @@ model LibraryResource {
   institution   Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
   title         String
   url           String      @db.Text
+  fileKey       String?     @map("file_key")
+  fileName      String?     @map("file_name")
+  contentType   String?     @map("content_type")
   programme     String
   description   String      @default("") @db.Text
   type          String      @default("LINK")

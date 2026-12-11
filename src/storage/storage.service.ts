@@ -16,6 +16,18 @@ export class StorageService implements OnModuleDestroy {
     forcePathStyle: true,
   });
 
+  async upload(key: string, body: Buffer, contentType: string): Promise<void> {
+    await this.client.send(new PutObjectCommand({ Bucket: BUCKET, Key: key, Body: body, ContentType: contentType }));
+  }
+
+  async download(key: string) {
+    return this.client.send(new GetObjectCommand({ Bucket: BUCKET, Key: key }));
+  }
+
+  async delete(key: string): Promise<void> {
+    await this.client.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: key }));
+  }
+
   async verifyRoundTrip(): Promise<void> {
     const key = `_health-check/${randomUUID()}.txt`;
     const value = `cesmas-neon-check-${randomUUID()}`;

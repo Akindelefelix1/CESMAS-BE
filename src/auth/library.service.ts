@@ -1,13 +1,16 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { randomUUID } from 'node:crypto';
 import { PrismaService } from '../database/prisma.service';
+import { StorageService } from '../storage/storage.service';
 import { defaultPermissions } from './role-permissions';
 
 type Actor = { id: string; institutionId: string; name: string; role: string; active: boolean };
+export type LibraryUploadFile = { originalname: string; mimetype: string; size: number; buffer: Buffer };
 
 @Injectable()
 export class LibraryService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService, private readonly storage: StorageService) {}
 
   private async actor(userId: string): Promise<Actor> {
     const actor = await this.prisma.user.findUnique({ where: { id: userId }, select: { id: true, institutionId: true, name: true, role: true, active: true } });
@@ -45,8 +48,8 @@ export class LibraryService {
     return { title, url: url.toString(), programme, description };
   }
 
-  private serialize(resource: { id: string; title: string; url: string; programme: string; type: string; description: string; createdAt: Date; createdByName: string }) {
-    return { id: resource.id, title: resource.title, url: resource.url, programme: resource.programme, type: resource.type === 'DOCUMENT' ? 'Document' : 'Link', description: resource.description, createdAt: resource.createdAt.toISOString(), createdBy: resource.createdByName };
+  private serialize(resource: { id: string; title: string; url: string; programme: string; type: string; description: string; createdAt: Date; createdByName: string; fileName?: string | null }) {
+    return { id: resource.id, title: resource.title, url: resource.type === 'DOCUMENT' ? `/library/${resource.id}/file` : resource.url, programme: resource.programme, type: resource.type === 'DOCUMENT' ? 'Document' : 'Link', fileName: resource.fileName ?? undefined, description: resource.description, createdAt: resource.createdAt.toISOString(), createdBy: resource.createdByName };
   }
 
   async list(userId: string, query: Record<string, string>) {
@@ -85,6 +88,46 @@ export class LibraryService {
     return this.serialize(resource);
   }
 
+  async upload(userId: string, file: LibraryUploadFile | undefined, input: Record<string, unknown>) {
+    const actor = await this.actor(userId);
+    if (!await this.permission(actor, 'view') || !await this.permission(actor, 'create')) throw new ForbiddenException('Your role does not have permission to add e-library resources.');
+    if (!file?.buffer?.length) throw new BadRequestException('Choose a file to upload.');
+    if (file.size > 20 * 1024 * 1024) throw new BadRequestException('Files must be 20 MB or smaller.');
+    const allowed: Record<string, string[]> = {
+      'application/pdf': ['.pdf'], 'image/jpeg': ['.jpg', '.jpeg'], 'image/png': ['.png'], 'image/gif': ['.gif'], 'image/webp': ['.webp'],
+      'text/plain': ['.txt'], 'application/msword': ['.doc'], 'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'],
+      'application/vnd.ms-powerpoint': ['.ppt'], 'application/vnd.openxmlformats-officedocument.presentationml.presentation': ['.pptx'],
+      'application/vnd.ms-excel': ['.xls'], 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'],
+    };
+    const extension = file.originalname.toLowerCase().match(/\.[a-z0-9]+$/)?.[0] ?? '';
+    if (!allowed[file.mimetype]?.includes(extension)) throw new BadRequestException('Upload a PDF, image, text, Word, PowerPoint, or Excel file.');
+    const title = typeof input.title === 'string' ? input.title.trim() : '';
+    const description = typeof input.description === 'string' ? input.description.trim() : '';
+    if (title.length < 2 || title.length > 180) throw new BadRequestException('Resource title must be 2 to 180 characters.');
+    if (description.length > 2000) throw new BadRequestException('Description must be 2,000 characters or fewer.');
+    const requestedProgramme = typeof input.programme === 'string' ? input.programme.trim() : '';
+    const programmes = await this.programmes(actor.institutionId);
+    const programme = programmes.find((name) => name.toLocaleLowerCase('en') === requestedProgramme.toLocaleLowerCase('en'));
+    if (!programme) throw new BadRequestException(programmes.length ? 'Choose a programme from this institution.' : 'Create a programme in Academic structure before adding resources.');
+    const fileName = file.originalname.replace(/[\\/\r\n\0]/g, '_').slice(0, 255);
+    const fileKey = `library/${actor.institutionId}/${randomUUID()}`;
+    await this.storage.upload(fileKey, file.buffer, file.mimetype);
+    try {
+      const created = await this.prisma.libraryResource.create({ data: { institutionId: actor.institutionId, title, url: '', programme, description, type: 'DOCUMENT', fileKey, fileName, contentType: file.mimetype, createdById: actor.id, createdByName: actor.name } });
+      return this.serialize({ ...created, url: `/library/${created.id}/file` });
+    } catch (error) { await this.storage.delete(fileKey); throw error; }
+  }
+
+  async download(userId: string, id: string) {
+    const actor = await this.actor(userId);
+    if (!await this.permission(actor, 'view')) throw new ForbiddenException('Your role does not have view access to the e-library.');
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) throw new BadRequestException('Choose a valid e-library resource.');
+    const resource = await this.prisma.libraryResource.findFirst({ where: { id, institutionId: actor.institutionId, type: 'DOCUMENT' }, select: { fileKey: true, fileName: true, contentType: true } });
+    if (!resource?.fileKey || !resource.fileName || !resource.contentType) throw new NotFoundException('File resource not found.');
+    const object = await this.storage.download(resource.fileKey);
+    return { body: object.Body as NodeJS.ReadableStream | undefined, fileName: resource.fileName, contentType: resource.contentType };
+  }
+
   async importLegacy(userId: string, input: Record<string, unknown>) {
     const actor = await this.actor(userId);
     if (!await this.permission(actor, 'view')) throw new ForbiddenException('Your role does not have view access to the e-library.');
@@ -111,8 +154,10 @@ export class LibraryService {
     if (!await this.permission(actor, 'view')) throw new ForbiddenException('Your role does not have view access to the e-library.');
     if (!await this.permission(actor, 'approve')) throw new ForbiddenException('Your role does not have permission to remove e-library resources.');
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) throw new BadRequestException('Choose a valid e-library resource.');
-    const result = await this.prisma.libraryResource.deleteMany({ where: { id, institutionId: actor.institutionId } });
-    if (!result.count) throw new NotFoundException('E-library resource not found.');
+    const resource = await this.prisma.libraryResource.findFirst({ where: { id, institutionId: actor.institutionId }, select: { fileKey: true } });
+    if (!resource) throw new NotFoundException('E-library resource not found.');
+    await this.prisma.libraryResource.deleteMany({ where: { id, institutionId: actor.institutionId } });
+    if (resource.fileKey) await this.storage.delete(resource.fileKey);
     return { success: true };
   }
 }

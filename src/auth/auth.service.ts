@@ -11,6 +11,8 @@ import { isDisposableEmail } from './disposable-email';
 import { EmailService, institutionInvitationLifetimeMs } from './email.service';
 import { effectivePermissions, institutionRoles, systemModules, type PermissionFlags } from './role-permissions';
 
+const nonStaffRoles = ['Student', 'Applicant', 'Parent / Sponsor', 'Alumnus'];
+
 @Injectable()
 export class AuthService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(AuthService.name);
@@ -426,7 +428,7 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
     const data = (config?.data ?? { units: [], departments: [], programmes: [], tutorAssignments: [] }) as Record<string, unknown>;
     const storedAssignments = Array.isArray(data.tutorAssignments) ? data.tutorAssignments : [];
     const assignmentIds = storedAssignments.map((item) => item && typeof item === 'object' ? (item as Record<string, unknown>).tutorUserId : undefined).filter((id): id is string => typeof id === 'string');
-    const institutionTutors = assignmentIds.length ? await this.prisma.user.findMany({ where: { institutionId: user.institutionId, active: true, role: 'Class Tutor', id: { in: assignmentIds } }, select: { id: true, name: true } }) : [];
+    const institutionTutors = assignmentIds.length ? await this.prisma.user.findMany({ where: { institutionId: user.institutionId, active: true, role: { notIn: nonStaffRoles }, id: { in: assignmentIds } }, select: { id: true, name: true } }) : [];
     const tutorNamesById = new Map(institutionTutors.map((item) => [item.id, item.name]));
     const assignments = storedAssignments.filter((item) => {
       if (!item || typeof item !== 'object') return false;
@@ -464,7 +466,7 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
     if (data.tutorAssignments === undefined && assignments.length) {
       const candidates = assignments.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && !Array.isArray(item) && typeof (item as Record<string, unknown>).tutorUserId === 'string'));
       const memberIds = candidates.map((item) => item.tutorUserId as string);
-      const activeTutors = memberIds.length ? await this.prisma.user.findMany({ where: { institutionId: user.institutionId, active: true, role: 'Class Tutor', id: { in: memberIds } }, select: { id: true, name: true } }) : [];
+      const activeTutors = memberIds.length ? await this.prisma.user.findMany({ where: { institutionId: user.institutionId, active: true, role: { notIn: nonStaffRoles }, id: { in: memberIds } }, select: { id: true, name: true } }) : [];
       const names = new Map(activeTutors.map((item) => [item.id, item.name]));
       assignments = candidates.filter((item) => names.has(item.tutorUserId as string)).map((item) => ({ ...item, tutorName: names.get(item.tutorUserId as string) }));
     }
@@ -493,8 +495,8 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
     const programmeNames = new Set(programmeRows.map((row) => String(row.name).trim().toLowerCase()));
     const tutorIds = assignmentRows.map((row) => row.tutorUserId);
     if (tutorIds.some((id) => typeof id !== 'string') || new Set(tutorIds).size !== tutorIds.length) throw new BadRequestException('Tutor assignments must have unique institution member IDs.');
-    const tutors = await this.prisma.user.findMany({ where: { institutionId: user.institutionId, active: true, id: { in: tutorIds as string[] }, role: 'Class Tutor' }, select: { id: true, name: true } });
-    if (tutors.length !== tutorIds.length) throw new BadRequestException('Every assigned tutor must be an active Class Tutor in this institution. Invite them through Administration or Teaching staff first.');
+    const tutors = await this.prisma.user.findMany({ where: { institutionId: user.institutionId, active: true, id: { in: tutorIds as string[] }, role: { notIn: nonStaffRoles } }, select: { id: true, name: true } });
+    if (tutors.length !== tutorIds.length) throw new BadRequestException('Every assigned tutor must be an active staff member in this institution. Invite them through Administration or Teaching staff first.');
     const tutorById = new Map(tutors.map((tutor) => [tutor.id, tutor]));
     for (const row of assignmentRows) row.tutorName = tutorById.get(row.tutorUserId as string)?.name;
     for (const row of unitRows) {
