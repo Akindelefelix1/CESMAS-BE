@@ -148,7 +148,6 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
 
   async listAuditEvents(userId: string, input: { page?: string | undefined; pageSize?: string | undefined; search?: string | undefined; outcome?: string | undefined }) {
     const actor = await this.requireInstitutionAdministrator(userId);
-    await this.pruneInstitutionAuditEvents(actor.institutionId, (await this.prisma.institution.findUniqueOrThrow({ where: { id: actor.institutionId }, select: { auditRetentionDays: true } })).auditRetentionDays);
     const page = Math.max(1, Math.min(1_000_000, Number.parseInt(input.page ?? '1', 10) || 1));
     const pageSize = Math.max(1, Math.min(100, Number.parseInt(input.pageSize ?? '10', 10) || 10));
     const search = (input.search ?? '').trim().slice(0, 160);
