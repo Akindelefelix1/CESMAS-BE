@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException, HttpException, HttpStatus, UnauthorizedException } from '@nestjs/common';
-import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import * as argon2 from 'argon2';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
@@ -9,14 +9,16 @@ import { EmailService, institutionInvitationLifetimeMs } from './email.service';
 import { defaultPermissions } from './role-permissions';
 import { PasswordResetService } from './password-reset.service';
 import { AuthService } from './auth.service';
+import { StorageService } from '../storage/storage.service';
 
 const applicationStatuses = ['PAYMENT_REQUIRED', 'UNDER_REVIEW', 'OFFER_ISSUED', 'ACCEPTED', 'DOCUMENTS_NEEDED', 'DECLINED'];
 const studyModes = ['On-site', 'Virtual'];
+type AdmissionDocumentUpload = { originalname: string; mimetype: string; size: number; buffer: Buffer };
 
 @Injectable()
 export class AdmissionsService {
   private readonly logger = new Logger(AdmissionsService.name);
-  constructor(private readonly prisma: PrismaService, private readonly config: ConfigService, private readonly jwt: JwtService, private readonly email: EmailService, private readonly passwordReset: PasswordResetService, private readonly auth: AuthService) {}
+  constructor(private readonly prisma: PrismaService, private readonly config: ConfigService, private readonly jwt: JwtService, private readonly email: EmailService, private readonly passwordReset: PasswordResetService, private readonly auth: AuthService, private readonly storage: StorageService) {}
 
   async registerApplicant(input: Record<string, unknown>) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new BadRequestException('Provide valid applicant account details.');
@@ -252,11 +254,12 @@ export class AdmissionsService {
   }
   private normalizeCycle(cycle: any) {
     const configuredRequiredFields = Array.isArray(cycle.requiredFields) ? cycle.requiredFields : ['previousSchool', 'qualification'];
-    const requiredFields = configuredRequiredFields.filter((field: unknown): field is string => field === 'previousSchool' || field === 'qualification');
+    const requiredFields = configuredRequiredFields.filter((field: unknown): field is string => field === 'previousSchool' || field === 'qualification' || field === 'supportingDocument');
     return { id: cycle.id, slug: cycle.slug, title: cycle.title, academicSession: cycle.academicSession, closingDate: this.dateOnly(cycle.closingDate), status: cycle.status === 'OPEN' ? 'Open' : 'Closed', programmeType: ['Academic', 'Professional', 'Mixed'].includes(cycle.programmeType) ? cycle.programmeType : 'Academic', programmes: cycle.programmes, studyModes: cycle.studyModes, requiredFields, feeType: cycle.feeType, feeAmount: cycle.feeAmount, currency: cycle.currency };
   }
   private normalizeApplication(application: any) {
-    return { id: application.applicationNumber, name: application.name, email: application.email, phone: application.phone, programme: application.programme, studyMode: application.studyMode, previousSchool: application.previousSchool, qualification: application.qualification, submitted: new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Africa/Lagos' }).format(application.submittedAt), status: ({ PAYMENT_REQUIRED: 'Payment required', UNDER_REVIEW: 'Under review', OFFER_ISSUED: 'Offer issued', ACCEPTED: 'Accepted', DOCUMENTS_NEEDED: 'Documents needed', DECLINED: 'Declined' } as Record<string, string>)[application.status] ?? 'Under review', feeStatus: ({ NOT_REQUIRED: 'Not required', PENDING: 'Pending', PAID: 'Paid' } as Record<string, string>)[application.feeStatus] ?? 'Not required', feeAmount: application.feeAmount, currency: application.currency, cycleId: application.cycleId, cycleTitle: application.cycle.title, academicSession: application.cycle.academicSession };
+    const cycleRequiredFields = Array.isArray(application.cycle?.requiredFields) ? application.cycle.requiredFields as string[] : [];
+    return { id: application.applicationNumber, name: application.name, email: application.email, phone: application.phone, programme: application.programme, studyMode: application.studyMode, previousSchool: application.previousSchool, qualification: application.qualification, supportingDocument: application.supportingDocumentKey && application.supportingDocumentName ? { fileName: application.supportingDocumentName, size: application.supportingDocumentSize ?? 0 } : null, supportingDocumentRequired: cycleRequiredFields.includes('supportingDocument'), submitted: new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Africa/Lagos' }).format(application.submittedAt), status: ({ PAYMENT_REQUIRED: 'Payment required', UNDER_REVIEW: 'Under review', OFFER_ISSUED: 'Offer issued', ACCEPTED: 'Accepted', DOCUMENTS_NEEDED: 'Documents needed', DECLINED: 'Declined' } as Record<string, string>)[application.status] ?? 'Under review', feeStatus: ({ NOT_REQUIRED: 'Not required', PENDING: 'Pending', PAID: 'Paid' } as Record<string, string>)[application.feeStatus] ?? 'Not required', feeAmount: application.feeAmount, currency: application.currency, cycleId: application.cycleId, cycleTitle: application.cycle.title, academicSession: application.cycle.academicSession };
   }
 
   async dashboard(userId: string, query: { cyclePage?: string; pageSize?: string }) {
@@ -360,7 +363,7 @@ export class AdmissionsService {
     const programmeType = input.programmeType;
     const modes = Array.isArray(input.studyModes) ? [...new Set(input.studyModes)] : [];
     const rawRequiredFields = input.requiredFields === undefined ? [] : input.requiredFields;
-    if (!Array.isArray(rawRequiredFields) || rawRequiredFields.some((field) => field !== 'previousSchool' && field !== 'qualification')) throw new BadRequestException('Choose valid required applicant fields.');
+    if (!Array.isArray(rawRequiredFields) || rawRequiredFields.some((field) => field !== 'previousSchool' && field !== 'qualification' && field !== 'supportingDocument')) throw new BadRequestException('Choose valid required applicant fields.');
     const requiredFields = [...new Set(rawRequiredFields)];
     const feeType = input.feeType;
     const feeAmount = input.feeAmount;
@@ -483,7 +486,7 @@ export class AdmissionsService {
     return { ...this.normalizeCycle(cycle), programmeOptions, isOpen: cycle.status === 'OPEN' && this.dateOnly(cycle.closingDate) >= this.today(cycle.institution.timezone), institutionName: cycle.institution.name };
   }
 
-  async submitPublicApplication(slug: string, input: Record<string, unknown>, applicantAccountId: string) {
+  async submitPublicApplication(slug: string, input: Record<string, unknown>, applicantAccountId: string, file?: AdmissionDocumentUpload) {
     const cycle = await this.prisma.admissionCycle.findUnique({ where: { slug }, include: { institution: { select: { timezone: true } } } });
     if (!cycle || cycle.status !== 'OPEN' || this.dateOnly(cycle.closingDate) < this.today(cycle.institution.timezone)) throw new BadRequestException('This application cycle is closed.');
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new BadRequestException('Provide valid application details.');
@@ -511,16 +514,38 @@ export class AdmissionsService {
     const requiredFields = Array.isArray(cycle.requiredFields) ? cycle.requiredFields as string[] : ['previousSchool', 'qualification'];
     const validField = (value: string, required: boolean) => value.length <= 180 && (required ? value.length >= 2 : value.length === 0 || value.length >= 2);
     if (!validField(previousSchool, requiredFields.includes('previousSchool')) || !validField(qualification, requiredFields.includes('qualification'))) throw new BadRequestException('Complete the required applicant fields. Optional fields may be left blank.');
+    const documentRequired = requiredFields.includes('supportingDocument');
+    if (documentRequired && !file?.buffer?.length) throw new BadRequestException('Upload the supporting document required by this application.');
+    if (!documentRequired && file) throw new BadRequestException('This application does not accept a supporting document.');
+    let document: { key: string; name: string; contentType: string; size: number } | undefined;
+    if (file) {
+      const extension = file.originalname.toLowerCase().match(/\.[a-z0-9]+$/)?.[0] ?? '';
+      const isPdf = file.mimetype === 'application/pdf' && extension === '.pdf' && file.buffer.subarray(0, 5).toString() === '%PDF-';
+      const isJpeg = file.mimetype === 'image/jpeg' && ['.jpg', '.jpeg'].includes(extension) && file.buffer[0] === 0xff && file.buffer[1] === 0xd8 && file.buffer[2] === 0xff;
+      const isPng = file.mimetype === 'image/png' && extension === '.png' && file.buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+      if (file.size < 1 || file.size > 10 * 1024 * 1024 || (!isPdf && !isJpeg && !isPng)) throw new BadRequestException('Upload a valid PDF, JPG, or PNG file no larger than 10 MB.');
+      document = { key: `admission-documents/${cycle.institutionId}/${randomUUID()}`, name: file.originalname.replace(/[\\/\r\n\0]/g, '_').slice(0, 255), contentType: file.mimetype, size: file.size };
+      await this.storage.upload(document.key, file.buffer, file.mimetype);
+    }
     const year = cycle.academicSession.slice(-2);
     const applicationNumber = `APP/${year}/${randomBytes(12).toString('hex').toUpperCase()}`;
     const feePending = cycle.feeType === 'Paid';
     try {
-      const application = await this.prisma.admissionApplication.create({ data: { institutionId: cycle.institutionId, cycleId: cycle.id, applicantAccountId: applicantAccount.id, applicationNumber, name, email, phone, programme, studyMode: studyMode as string, previousSchool, qualification, status: feePending ? 'PAYMENT_REQUIRED' : 'UNDER_REVIEW', feeStatus: feePending ? 'PENDING' : 'NOT_REQUIRED', feeAmount: cycle.feeAmount, currency: cycle.currency }, include: { cycle: true } });
+      const application = await this.prisma.admissionApplication.create({ data: { institutionId: cycle.institutionId, cycleId: cycle.id, applicantAccountId: applicantAccount.id, applicationNumber, name, email, phone, programme, studyMode: studyMode as string, previousSchool, qualification, ...(document ? { supportingDocumentKey: document.key, supportingDocumentName: document.name, supportingDocumentContentType: document.contentType, supportingDocumentSize: document.size } : {}), status: feePending ? 'PAYMENT_REQUIRED' : 'UNDER_REVIEW', feeStatus: feePending ? 'PENDING' : 'NOT_REQUIRED', feeAmount: cycle.feeAmount, currency: cycle.currency }, include: { cycle: true } });
       return this.normalizeApplication(application);
     } catch (error) {
+      if (document) await this.storage.delete(document.key).catch((cleanupError: unknown) => this.logger.error('Could not remove an unlinked application upload', cleanupError));
       if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002') throw new ConflictException('An application already exists for this email and cycle. Contact admissions if you need help.');
       throw error;
     }
+  }
+
+  async downloadApplicationDocument(userId: string, applicationNumber: string) {
+    const actor = await this.actor(userId, 'view');
+    const application = await this.prisma.admissionApplication.findFirst({ where: { institutionId: actor.institutionId, applicationNumber }, select: { supportingDocumentKey: true, supportingDocumentName: true, supportingDocumentContentType: true } });
+    if (!application?.supportingDocumentKey || !application.supportingDocumentName || !application.supportingDocumentContentType) throw new NotFoundException('No supporting document is attached to this application.');
+    const object = await this.storage.download(application.supportingDocumentKey);
+    return { body: object.Body as NodeJS.ReadableStream | undefined, fileName: application.supportingDocumentName, contentType: application.supportingDocumentContentType };
   }
 
   async application(userId: string, applicationNumber: string) {

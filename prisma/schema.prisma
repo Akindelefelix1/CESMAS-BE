@@ -119,6 +119,10 @@ model AdmissionApplication {
   studyMode          String             @map("study_mode")
   previousSchool     String             @map("previous_school")
   qualification      String
+  supportingDocumentKey         String?            @map("supporting_document_key")
+  supportingDocumentName        String?            @map("supporting_document_name")
+  supportingDocumentContentType String?            @map("supporting_document_content_type")
+  supportingDocumentSize        Int?               @map("supporting_document_size")
   status             String             @default("UNDER_REVIEW")
   feeStatus          String             @default("NOT_REQUIRED") @map("fee_status")
   feeAmount          Int                @default(0) @map("fee_amount")

@@ -1,4 +1,5 @@
-import { Body, Controller, Get, Headers, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Header, Headers, Param, Patch, Post, Query, Req, Res, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
 import type { AuthenticatedRequest } from './authenticated-request';
@@ -19,6 +20,13 @@ export class AdmissionsController {
   @UseGuards(JwtAuthGuard) @Get('search') search(@Req() request: AuthenticatedRequest, @Query('q') query: string) { return this.admissions.searchApplications(request.authUser.sub, query ?? ''); }
   @UseGuards(JwtAuthGuard) @Post('cycles') createCycle(@Req() request: AuthenticatedRequest, @Body() body: Record<string, unknown>) { return this.admissions.createCycle(request.authUser.sub, body); }
   @UseGuards(JwtAuthGuard) @Patch('cycles/:cycleId') updateCycle(@Req() request: AuthenticatedRequest, @Param('cycleId') cycleId: string, @Body() body: Record<string, unknown>) { return this.admissions.updateCycle(request.authUser.sub, cycleId, body); }
+  @UseGuards(JwtAuthGuard) @Get('applications/:applicationNumber/document') @Header('Cache-Control', 'private, no-store') async applicationDocument(@Req() request: AuthenticatedRequest, @Param('applicationNumber') applicationNumber: string, @Res() response: Response) {
+    const resource = await this.admissions.downloadApplicationDocument(request.authUser.sub, applicationNumber);
+    response.setHeader('Content-Type', resource.contentType);
+    response.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(resource.fileName)}`);
+    response.setHeader('X-Content-Type-Options', 'nosniff');
+    if (resource.body) resource.body.pipe(response); else response.end();
+  }
   @UseGuards(JwtAuthGuard) @Get('applications/:applicationNumber') application(@Req() request: AuthenticatedRequest, @Param('applicationNumber') applicationNumber: string) { return this.admissions.application(request.authUser.sub, applicationNumber); }
   @UseGuards(JwtAuthGuard) @Patch('applications/:applicationNumber') updateApplication(@Req() request: AuthenticatedRequest, @Param('applicationNumber') applicationNumber: string, @Body() body: Record<string, unknown>) { return this.admissions.updateApplication(request.authUser.sub, applicationNumber, body); }
 
@@ -34,7 +42,7 @@ export class AdmissionsController {
   @UseGuards(ApplicantAuthGuard) @Get('public/applicants/applications') applicantApplications(@Req() request: ApplicantRequest) { return this.admissions.applicantApplications(request.applicant.sub); }
   @UseGuards(ApplicantAuthGuard) @Post('public/applicants/student-session') studentSession(@Req() request: ApplicantRequest, @Body() body: Record<string, unknown>) { return this.admissions.exchangeAcceptedApplicantSession(request.applicant.sub, body?.institutionId); }
   @Get('public/cycles/:slug') publicCycle(@Param('slug') slug: string) { return this.admissions.publicCycle(slug); }
-  @UseGuards(ApplicantAuthGuard) @Post('public/cycles/:slug/applications') submitApplication(@Param('slug') slug: string, @Body() body: Record<string, unknown>, @Req() request: ApplicantRequest) { return this.admissions.submitPublicApplication(slug, body, request.applicant.sub); }
+  @UseGuards(ApplicantAuthGuard) @Post('public/cycles/:slug/applications') @Header('Cache-Control', 'no-store, private') @UseInterceptors(FileInterceptor('supportingDocument', { limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 10, parts: 11 } })) submitApplication(@Param('slug') slug: string, @Body() body: Record<string, unknown>, @UploadedFile() file: { originalname: string; mimetype: string; size: number; buffer: Buffer } | undefined, @Req() request: ApplicantRequest) { return this.admissions.submitPublicApplication(slug, body, request.applicant.sub, file); }
   @Post('public/applications/lookup') publicApplicationLookup(@Body() body: Record<string, unknown>) { return this.admissions.publicApplicationLookup(body); }
   @Post('public/applications/:applicationNumber/payment') startPublicApplicationPayment(@Param('applicationNumber') applicationNumber: string, @Body() body: Record<string, unknown>) { return this.admissions.startPublicApplicationPayment(applicationNumber, body); }
   @Get('public/applications/:applicationNumber/payment-status') publicApplicationPaymentStatus(@Param('applicationNumber') applicationNumber: string) { return this.admissions.publicApplicationPaymentStatus(applicationNumber); }
