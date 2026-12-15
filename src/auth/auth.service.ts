@@ -86,6 +86,17 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
     return session;
   }
 
+  async issueAcceptedStudentSession(userId: string) {
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user?.active || user.role !== 'Student') throw new UnauthorizedException('The student account is not active. Contact your institution.');
+    const session = await this.issue(user);
+    await this.prisma.institutionAuditEvent.create({ data: {
+      institutionId: user.institutionId, actorId: user.id, actorName: user.name, actorEmail: user.email,
+      action: 'Accepted applicant activated student access', target: 'Student portal', outcome: 'Success', httpStatus: 200,
+    } }).catch((error: unknown) => this.logger.error(`Could not persist student activation audit event: ${error instanceof Error ? error.message : 'unknown database error'}`));
+    return session;
+  }
+
   async requestPasswordReset(input: Record<string, unknown>) {
     const email = typeof input?.email === 'string' ? input.email.trim().toLowerCase() : '';
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BadRequestException('Enter a valid email address.');

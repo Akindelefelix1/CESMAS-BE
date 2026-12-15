@@ -8,6 +8,7 @@ import { Prisma } from '@prisma/client';
 import { EmailService } from './email.service';
 import { defaultPermissions } from './role-permissions';
 import { PasswordResetService } from './password-reset.service';
+import { AuthService } from './auth.service';
 
 const applicationStatuses = ['PAYMENT_REQUIRED', 'UNDER_REVIEW', 'OFFER_ISSUED', 'ACCEPTED', 'DOCUMENTS_NEEDED', 'DECLINED'];
 const studyModes = ['On-site', 'Virtual'];
@@ -15,7 +16,7 @@ const studyModes = ['On-site', 'Virtual'];
 @Injectable()
 export class AdmissionsService {
   private readonly logger = new Logger(AdmissionsService.name);
-  constructor(private readonly prisma: PrismaService, private readonly config: ConfigService, private readonly jwt: JwtService, private readonly email: EmailService, private readonly passwordReset: PasswordResetService) {}
+  constructor(private readonly prisma: PrismaService, private readonly config: ConfigService, private readonly jwt: JwtService, private readonly email: EmailService, private readonly passwordReset: PasswordResetService, private readonly auth: AuthService) {}
 
   async registerApplicant(input: Record<string, unknown>) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new BadRequestException('Provide valid applicant account details.');
@@ -150,6 +151,45 @@ export class AdmissionsService {
   async applicantApplications(accountId: string) {
     const applications = await this.prisma.admissionApplication.findMany({ where: { applicantAccountId: accountId }, include: { cycle: true }, orderBy: { submittedAt: 'desc' } });
     return applications.map((application) => this.normalizeApplication(application));
+  }
+
+  async exchangeAcceptedApplicantSession(accountId: string, requestedInstitutionId?: unknown) {
+    const accepted = await this.prisma.admissionApplication.findMany({
+      where: { applicantAccountId: accountId, status: 'ACCEPTED' },
+      select: { id: true, institutionId: true, name: true, email: true, phone: true, programme: true, cycle: { select: { academicSession: true, programmeType: true } }, institution: { select: { name: true } } },
+      orderBy: { updatedAt: 'desc' },
+    });
+    const institutionIds = [...new Set(accepted.map((application) => application.institutionId))];
+    if (!institutionIds.length) throw new ForbiddenException('Your admission has not been accepted yet. You can continue tracking your application in the applicant portal.');
+    if (requestedInstitutionId !== undefined && (typeof requestedInstitutionId !== 'string' || !institutionIds.includes(requestedInstitutionId))) throw new BadRequestException('Choose one of the institutions where your admission has been accepted.');
+    if (institutionIds.length > 1 && requestedInstitutionId === undefined) return { institutions: accepted.filter((application, index, rows) => rows.findIndex((row) => row.institutionId === application.institutionId) === index).map((application) => ({ id: application.institutionId, name: application.institution.name })) };
+    const account = await this.prisma.applicantAccount.findUnique({ where: { id: accountId }, select: { email: true, name: true, passwordHash: true } });
+    if (!account) throw new UnauthorizedException('Applicant account not found.');
+    const institutionId = typeof requestedInstitutionId === 'string' ? requestedInstitutionId : institutionIds[0];
+    const admission = accepted.find((application) => application.institutionId === institutionId);
+    if (!admission) throw new ConflictException('The accepted application could not be loaded. Contact your institution.');
+    const studentUser = await this.prisma.$transaction(async (tx) => {
+      let user = await tx.user.findUnique({ where: { institutionId_email: { institutionId: admission.institutionId, email: account.email } } });
+      if (user && (user.role !== 'Student' || !user.active)) throw new ConflictException('A non-student or inactive account already uses this email at the institution. Contact your institution to resolve the account.');
+      if (!user) user = await tx.user.create({ data: { institutionId: admission.institutionId, email: account.email, name: admission.name || account.name, passwordHash: account.passwordHash, role: 'Student', active: true } });
+      let student = await tx.student.findUnique({ where: { institutionId_email: { institutionId: admission.institutionId, email: account.email } } });
+      if (!student) {
+        const institution = await tx.institution.findUnique({ where: { id: admission.institutionId }, select: { timezone: true } });
+        const year = new Intl.DateTimeFormat('en', { timeZone: institution?.timezone ?? 'Africa/Lagos', year: 'numeric' }).format(new Date());
+        const academicConfig = await tx.institutionAcademicConfig.findUnique({ where: { institutionId: admission.institutionId }, select: { data: true } });
+        const structure = academicConfig?.data && typeof academicConfig.data === 'object' && !Array.isArray(academicConfig.data) ? academicConfig.data as Record<string, unknown> : {};
+        const programmes = Array.isArray(structure.programmes) ? structure.programmes : [];
+        const professional = admission.cycle.programmeType === 'Professional' || programmes.some((item) => item && typeof item === 'object' && 'name' in item && item.name === admission.programme && 'type' in item && item.type === 'Professional');
+        student = await tx.student.create({ data: {
+          institutionId: admission.institutionId, studentNumber: `CES/${year}/${randomBytes(10).toString('hex').toUpperCase()}`,
+          name: admission.name, email: account.email, phone: admission.phone, programme: admission.programme,
+          level: professional ? null : '100 Level', status: 'PENDING', entrySession: admission.cycle.academicSession,
+        } });
+        await tx.financeTransaction.updateMany({ where: { institutionId: admission.institutionId, studentId: null, admissionPayment: { applicationId: admission.id } }, data: { studentId: student.id } });
+      }
+      return user;
+    });
+    return this.auth.issueAcceptedStudentSession(studentUser.id);
   }
 
   private applicantCodeHash(email: string, code: string): string {
@@ -366,6 +406,10 @@ export class AdmissionsService {
         const academicYear = new Intl.DateTimeFormat('en', { timeZone: institution?.timezone ?? 'Africa/Lagos', year: 'numeric' }).format(new Date());
         const studentNumber = `CES/${academicYear}/${randomBytes(10).toString('hex').toUpperCase()}`;
         const email = current.email.trim().toLowerCase();
+        const applicantAccount = current.applicantAccountId ? await tx.applicantAccount.findUnique({ where: { id: current.applicantAccountId }, select: { passwordHash: true } }) : null;
+        const existingUser = await tx.user.findFirst({ where: { institutionId: actor.institutionId, email }, select: { id: true, role: true, active: true } });
+        if (existingUser && (existingUser.role !== 'Student' || !existingUser.active)) throw new ConflictException('A non-student or inactive account already uses this email at the institution. Resolve the account before accepting this application.');
+        if (!existingUser) await tx.user.create({ data: { institutionId: actor.institutionId, email, name: current.name, passwordHash: applicantAccount?.passwordHash ?? await argon2.hash(randomBytes(32).toString('hex')), role: 'Student', active: true } });
         const existingStudent = await tx.student.findFirst({ where: { institutionId: actor.institutionId, email: { equals: email, mode: 'insensitive' } }, select: { id: true } });
         const academicConfig = await tx.institutionAcademicConfig.findUnique({ where: { institutionId: actor.institutionId }, select: { data: true } });
         const structure = academicConfig?.data && typeof academicConfig.data === 'object' && !Array.isArray(academicConfig.data) ? academicConfig.data as Record<string, unknown> : {};

@@ -31,6 +31,7 @@ export class AdmissionsController {
   @UseGuards(ApplicantAuthGuard) @Post('public/applicants/logout') logoutApplicant(@Req() request: ApplicantRequest) { return this.admissions.logoutApplicant(request.applicant.sub); }
   @UseGuards(ApplicantAuthGuard) @Get('public/applicants/me') applicantProfile(@Req() request: ApplicantRequest) { return this.admissions.applicantProfile(request.applicant.sub); }
   @UseGuards(ApplicantAuthGuard) @Get('public/applicants/applications') applicantApplications(@Req() request: ApplicantRequest) { return this.admissions.applicantApplications(request.applicant.sub); }
+  @UseGuards(ApplicantAuthGuard) @Post('public/applicants/student-session') studentSession(@Req() request: ApplicantRequest, @Body() body: Record<string, unknown>) { return this.admissions.exchangeAcceptedApplicantSession(request.applicant.sub, body?.institutionId); }
   @Get('public/cycles/:slug') publicCycle(@Param('slug') slug: string) { return this.admissions.publicCycle(slug); }
   @UseGuards(ApplicantAuthGuard) @Post('public/cycles/:slug/applications') submitApplication(@Param('slug') slug: string, @Body() body: Record<string, unknown>, @Req() request: ApplicantRequest) { return this.admissions.submitPublicApplication(slug, body, request.applicant.sub); }
   @Post('public/applications/lookup') publicApplicationLookup(@Body() body: Record<string, unknown>) { return this.admissions.publicApplicationLookup(body); }

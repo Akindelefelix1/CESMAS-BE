@@ -41,6 +41,7 @@ Apply new schema changes before deploying the API with `npm run prisma:migrate:d
 - `POST /api/v1/admissions/public/applicants/resend-verification` — resends a time-limited code subject to resend and attempt limits.
 - `POST /api/v1/admissions/public/cycles/:slug/applications` — requires a verified applicant session, validates and links the application to that account. Duplicate email submissions to the same cycle are rejected.
 - `GET /api/v1/admissions/public/applicants/applications` — lists only applications linked to the signed-in applicant account.
+- `POST /api/v1/admissions/public/applicants/student-session` — exchanges an accepted applicant's verified session for their institution-scoped Student session.
 - `POST /api/v1/admissions/public/applicants/logout` — revokes the applicant refresh token.
 - `POST /api/v1/admissions/public/applications/lookup` — retrieves an application when both the high-entropy application reference and matching email are supplied.
 - `POST /api/v1/admissions/public/applications/:applicationNumber/payment` — starts or reuses one Flutterwave checkout for a pending application fee; the applicant's email must match.
@@ -139,3 +140,9 @@ Onboarding rejects disposable addresses in both the institution contact and admi
 - `POST /api/v1/grading/gradebook/:studentNumber/:offeringId/approve` records the next configured approval stage. Students see results only after the final stage.
 
 Grading schemes, approval policies, marks, and approvals are stored in Postgres. Apply the grading migration before deploying the API.
+
+### Student self-service accounts
+
+- Accepting an application provisions the institution-scoped Student user and student record in the same transaction. The verified applicant password hash is reused so accepted applicants can activate portal access without a separate invitation.
+- POST /api/v1/admissions/public/applicants/student-session exchanges a verified applicant session for a normal Student session only when that applicant has an accepted application. Legacy accepted applicants receive missing Student account records on first activation.
+- Student credentials use the standard /api/v1/auth/login, refresh, logout, and password reset endpoints. Protected Student services enforce the institution and student identity from the authenticated account.
