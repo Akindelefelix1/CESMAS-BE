@@ -3,7 +3,10 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service';
 import { defaultPermissions } from './role-permissions';
 
-type Actor = { id: string; institutionId: string; email: string; name: string; role: string; active: boolean };
+type Actor = { id: string; institutionId: string; email: string; name: string; role: string; active: boolean; timeZone: string };
+type AvailabilityWindow = { dayOfWeek: number; startTime: string; endTime: string };
+const defaultAvailability: AvailabilityWindow[] = [1, 2, 3, 4, 5].map((dayOfWeek) => ({ dayOfWeek, startTime: '09:00', endTime: '17:00' }));
+const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const defaults = [
   { name: 'Academic support', counsellor: 'Student Support Office', description: 'Study concerns, academic stress or adjustment.' },
   { name: 'Personal wellbeing', counsellor: 'Student Wellbeing Counsellor', description: 'Personal support and wellbeing conversations.' },
@@ -16,9 +19,9 @@ export class CounsellingService {
   constructor(private readonly prisma: PrismaService) {}
 
   private async actor(userId: string): Promise<Actor> {
-    const actor = await this.prisma.user.findUnique({ where: { id: userId }, select: { id: true, institutionId: true, email: true, name: true, role: true, active: true } });
+    const actor = await this.prisma.user.findUnique({ where: { id: userId }, select: { id: true, institutionId: true, email: true, name: true, role: true, active: true, institution: { select: { timezone: true } } } });
     if (!actor?.active) throw new UnauthorizedException();
-    return actor;
+    return { ...actor, timeZone: actor.institution.timezone || 'Africa/Lagos' };
   }
 
   private async permission(actor: Actor, action: 'view' | 'create' | 'approve') {
@@ -28,7 +31,47 @@ export class CounsellingService {
   }
 
   private async seedCategories(institutionId: string) {
-    await this.prisma.counsellingCategory.createMany({ data: defaults.map((category) => ({ institutionId, ...category, nameKey: category.name.toLocaleLowerCase('en') })), skipDuplicates: true });
+    await this.prisma.counsellingCategory.createMany({ data: defaults.map((category) => ({ institutionId, ...category, availability: defaultAvailability, nameKey: category.name.toLocaleLowerCase('en') })), skipDuplicates: true });
+  }
+
+  private normalizeAvailability(value: unknown): AvailabilityWindow[] {
+    if (!Array.isArray(value) || value.length < 1 || value.length > 70) throw new BadRequestException('Add at least one weekly booking slot (up to 70 slots).');
+    const windows = value.map((entry, index) => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new BadRequestException(`Booking slot ${index + 1} is invalid.`);
+      const row = entry as Record<string, unknown>;
+      const dayOfWeek = row.dayOfWeek;
+      const startTime = typeof row.startTime === 'string' ? row.startTime : '';
+      const endTime = typeof row.endTime === 'string' ? row.endTime : '';
+      if (!Number.isInteger(dayOfWeek) || Number(dayOfWeek) < 0 || Number(dayOfWeek) > 6 || !/^([01]\d|2[0-3]):[0-5]\d$/.test(startTime) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(endTime)) throw new BadRequestException(`Booking slot ${index + 1} needs a day and valid start and end times.`);
+      const start = Number(startTime.slice(0, 2)) * 60 + Number(startTime.slice(3));
+      const end = Number(endTime.slice(0, 2)) * 60 + Number(endTime.slice(3));
+      if (end - start < 60) throw new BadRequestException(`Booking slot ${index + 1} must allow at least one 60-minute appointment.`);
+      return { dayOfWeek: Number(dayOfWeek), startTime, endTime };
+    }).sort((a, b) => a.dayOfWeek - b.dayOfWeek || a.startTime.localeCompare(b.startTime));
+    for (let index = 1; index < windows.length; index += 1) {
+      const previous = windows[index - 1]!; const current = windows[index]!;
+      if (previous.dayOfWeek === current.dayOfWeek && previous.endTime > current.startTime) throw new BadRequestException(`${dayNames[current.dayOfWeek]} booking slots cannot overlap.`);
+    }
+    return windows;
+  }
+
+  private availableSlots(windows: AvailabilityWindow[], dayOfWeek: number) {
+    return windows.filter((window) => window.dayOfWeek === dayOfWeek).flatMap((window) => {
+      const start = Number(window.startTime.slice(0, 2)) * 60 + Number(window.startTime.slice(3));
+      const end = Number(window.endTime.slice(0, 2)) * 60 + Number(window.endTime.slice(3));
+      const slots: { startTime: string; endTime: string }[] = [];
+      for (let time = start; time + 60 <= end; time += 60) {
+        const format = (minutes: number) => `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+        slots.push({ startTime: format(time), endTime: format(time + 60) });
+      }
+      return slots;
+    });
+  }
+
+  private localDate(timeZone: string) {
+    const parts = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());
+    const part = (type: string) => parts.find((item) => item.type === type)?.value ?? '';
+    return `${part('year')}-${part('month')}-${part('day')}`;
   }
 
   private async student(actor: Actor) {
@@ -38,8 +81,8 @@ export class CounsellingService {
     return student;
   }
 
-  private serialize(record: { id: string; preferredDate: Date; preferredTime: string; details: string; submittedAt: Date; assignedTo: string; status: string; adminNote: string | null; reviewedAt: Date | null; lastActionByName: string | null; category: { id: string; name: string }; student: { studentNumber: string; name: string } }) {
-    return { id: record.id, categoryId: record.category.id, categoryName: record.category.name, preferredDate: record.preferredDate.toISOString().slice(0, 10), preferredTime: record.preferredTime, details: record.details, submittedAt: record.submittedAt.toISOString(), assignedTo: record.assignedTo, status: record.status[0] + record.status.slice(1).toLowerCase(), ...(record.adminNote ? { adminNote: record.adminNote } : {}), ...(record.reviewedAt ? { reviewedAt: record.reviewedAt.toISOString() } : {}), ...(record.lastActionByName ? { lastActionBy: record.lastActionByName } : {}), studentId: record.student.studentNumber, studentName: record.student.name };
+  private serialize(record: { id: string; preferredDate: Date; preferredTime: string; preferredEndTime: string; details: string; submittedAt: Date; assignedTo: string; status: string; adminNote: string | null; reviewedAt: Date | null; lastActionByName: string | null; category: { id: string; name: string }; student: { studentNumber: string; name: string } }) {
+    return { id: record.id, categoryId: record.category.id, categoryName: record.category.name, preferredDate: record.preferredDate.toISOString().slice(0, 10), preferredTime: record.preferredTime, preferredEndTime: record.preferredEndTime, details: record.details, submittedAt: record.submittedAt.toISOString(), assignedTo: record.assignedTo, status: record.status[0] + record.status.slice(1).toLowerCase(), ...(record.adminNote ? { adminNote: record.adminNote } : {}), ...(record.reviewedAt ? { reviewedAt: record.reviewedAt.toISOString() } : {}), ...(record.lastActionByName ? { lastActionBy: record.lastActionByName } : {}), studentId: record.student.studentNumber, studentName: record.student.name };
   }
 
   async list(userId: string, query: Record<string, string>) {
@@ -54,13 +97,18 @@ export class CounsellingService {
     const pageSize = 30;
     const student = isStudent ? await this.student(actor) : null;
     const where = { institutionId: actor.institutionId, ...(student ? { studentId: student.id } : {}) };
-    const [categories, rows, total, awaiting] = await Promise.all([
+    const firstBookableDate = new Date(`${this.localDate(actor.timeZone)}T00:00:00.000Z`);
+    const lastBookableDate = new Date(firstBookableDate);
+    lastBookableDate.setUTCDate(lastBookableDate.getUTCDate() + 90);
+    const [categories, rows, total, awaiting, bookings] = await Promise.all([
       this.prisma.counsellingCategory.findMany({ where: { institutionId: actor.institutionId, ...(canManage ? {} : { active: true }) }, orderBy: [{ active: 'desc' }, { name: 'asc' }] }),
       this.prisma.counsellingRequest.findMany({ where, include: { category: { select: { id: true, name: true } }, student: { select: { studentNumber: true, name: true } } }, orderBy: [{ submittedAt: 'desc' }, { id: 'desc' }], skip: (page - 1) * pageSize, take: pageSize }),
       this.prisma.counsellingRequest.count({ where }),
       this.prisma.counsellingRequest.count({ where: { ...where, status: { in: ['REQUESTED', 'ASSIGNED'] } } }),
+      isStudent ? this.prisma.counsellingRequest.findMany({ where: { institutionId: actor.institutionId, preferredDate: { gte: firstBookableDate, lte: lastBookableDate }, status: { in: ['REQUESTED', 'ASSIGNED', 'CONFIRMED'] } }, select: { preferredDate: true, preferredTime: true, preferredEndTime: true, assignedTo: true } }) : Promise.resolve([]),
     ]);
-    return { categories: categories.map(({ id, name, counsellor, description, active }) => ({ id, name, counsellor, description, active })), requests: rows.map((row) => this.serialize(row)), total, page, pageSize, totalPages: Math.ceil(total / pageSize), summary: { total, awaiting }, permissions: { canManage, canRequest: isStudent && await this.permission(actor, 'create') }, student: student ? { id: student.studentNumber, name: student.name } : null };
+    const bookedSlots = bookings.map((booking) => ({ date: booking.preferredDate.toISOString().slice(0, 10), startTime: booking.preferredTime, endTime: booking.preferredEndTime, counsellor: booking.assignedTo }));
+    return { categories: categories.map(({ id, name, counsellor, description, active, availability }) => ({ id, name, counsellor, description, active, availability })), requests: rows.map((row) => this.serialize(row)), total, page, pageSize, totalPages: Math.ceil(total / pageSize), summary: { total, awaiting }, permissions: { canManage, canRequest: isStudent && await this.permission(actor, 'create') }, student: student ? { id: student.studentNumber, name: student.name } : null, timeZone: actor.timeZone, bookedSlots };
   }
 
   async createCategory(userId: string, input: Record<string, unknown>) {
@@ -69,19 +117,26 @@ export class CounsellingService {
     const name = typeof input?.name === 'string' ? input.name.trim() : '';
     const counsellor = typeof input?.counsellor === 'string' ? input.counsellor.trim() : '';
     const description = typeof input?.description === 'string' ? input.description.trim() : '';
+    const availability = this.normalizeAvailability(input?.availability);
     if (name.length < 3 || name.length > 120 || counsellor.length < 3 || counsellor.length > 120 || description.length > 1000) throw new BadRequestException('Enter a service name and counsellor (3–120 characters); guidance must be 1,000 characters or fewer.');
     const nameKey = name.toLocaleLowerCase('en');
     const duplicate = await this.prisma.counsellingCategory.findFirst({ where: { institutionId: actor.institutionId, nameKey }, select: { id: true } });
     if (duplicate) throw new ConflictException('A counselling option with that name already exists.');
-    try { return await this.prisma.counsellingCategory.create({ data: { institutionId: actor.institutionId, name, nameKey, counsellor, description } }); }
+    try { return await this.prisma.counsellingCategory.create({ data: { institutionId: actor.institutionId, name, nameKey, counsellor, description, availability } }); }
     catch (error) { if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') throw new ConflictException('A counselling option with that name already exists.'); throw error; }
   }
 
   async updateCategory(userId: string, id: string, input: Record<string, unknown>) {
     const actor = await this.actor(userId);
     if (actor.role === 'Student' || !await this.permission(actor, 'approve')) throw new ForbiddenException('Your role does not have permission to manage counselling options.');
-    if (typeof input?.active !== 'boolean') throw new BadRequestException('Choose whether this option is active.');
-    const updated = await this.prisma.counsellingCategory.updateMany({ where: { id, institutionId: actor.institutionId }, data: { active: input.active } });
+    const data: { active?: boolean; availability?: AvailabilityWindow[] } = {};
+    if (Object.hasOwn(input, 'active')) {
+      if (typeof input.active !== 'boolean') throw new BadRequestException('Choose whether this option is active.');
+      data.active = input.active;
+    }
+    if (Object.hasOwn(input, 'availability')) data.availability = this.normalizeAvailability(input.availability);
+    if (!Object.keys(data).length) throw new BadRequestException('Provide an availability schedule or active state to update.');
+    const updated = await this.prisma.counsellingCategory.updateMany({ where: { id, institutionId: actor.institutionId }, data });
     if (!updated.count) throw new NotFoundException('Counselling option not found.');
     return this.prisma.counsellingCategory.findFirst({ where: { id, institutionId: actor.institutionId } });
   }
@@ -89,12 +144,10 @@ export class CounsellingService {
   private async isFuture(institutionId: string, date: string, time: string) {
     const institution = await this.prisma.institution.findUnique({ where: { id: institutionId }, select: { timezone: true } });
     const zone = institution?.timezone ?? 'Africa/Lagos';
-    const now = new Date();
-    const parts = new Intl.DateTimeFormat('en', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(now);
-    const localDate = `${parts.find((part) => part.type === 'year')?.value}-${parts.find((part) => part.type === 'month')?.value}-${parts.find((part) => part.type === 'day')?.value}`;
+    const localDate = this.localDate(zone);
     if (date > localDate) return true;
     if (date < localDate) return false;
-    const localTime = new Intl.DateTimeFormat('en-GB', { timeZone: zone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(now);
+    const localTime = new Intl.DateTimeFormat('en-GB', { timeZone: zone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date());
     return time > localTime;
   }
 
@@ -109,11 +162,24 @@ export class CounsellingService {
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(categoryId)) throw new BadRequestException('Choose a counselling option.');
     const parsedDate = new Date(`${preferredDate}T00:00:00.000Z`);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(preferredDate) || Number.isNaN(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== preferredDate || !/^([01]\d|2[0-3]):[0-5]\d$/.test(preferredTime)) throw new BadRequestException('Enter a valid preferred date and time.');
+    const latestBookableDate = new Date(`${this.localDate(actor.timeZone)}T00:00:00.000Z`);
+    latestBookableDate.setUTCDate(latestBookableDate.getUTCDate() + 90);
+    if (parsedDate > latestBookableDate) throw new BadRequestException('Choose an appointment date within the next 90 days.');
     if (details.length > 4000) throw new BadRequestException('Your message must be 4,000 characters or fewer.');
     if (!await this.isFuture(actor.institutionId, preferredDate, preferredTime)) throw new BadRequestException('Choose a future date and time.');
-    const category = await this.prisma.counsellingCategory.findFirst({ where: { id: categoryId, institutionId: actor.institutionId, active: true }, select: { id: true, counsellor: true } });
+    const category = await this.prisma.counsellingCategory.findFirst({ where: { id: categoryId, institutionId: actor.institutionId, active: true }, select: { id: true, counsellor: true, availability: true } });
     if (!category) throw new BadRequestException('That counselling option is no longer available. Refresh and choose another option.');
-    const record = await this.prisma.counsellingRequest.create({ data: { institutionId: actor.institutionId, studentId: student.id, categoryId, preferredDate: new Date(`${preferredDate}T00:00:00.000Z`), preferredTime, details, assignedTo: category.counsellor }, include: { category: { select: { id: true, name: true } }, student: { select: { studentNumber: true, name: true } } } });
+    const dayOfWeek = new Date(`${preferredDate}T00:00:00.000Z`).getUTCDay();
+    const matchingSlot = this.availableSlots(category.availability as AvailabilityWindow[], dayOfWeek).find((slot) => slot.startTime === preferredTime);
+    if (!matchingSlot) throw new BadRequestException('That day and time are not in the selected counselling option’s booking schedule. Choose an available slot.');
+    const record = await this.prisma.$transaction(async (tx) => {
+      const lockKey = `${actor.institutionId}:${category.counsellor.toLocaleLowerCase('en')}:${preferredDate}`;
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
+      const existing = await tx.counsellingRequest.findMany({ where: { institutionId: actor.institutionId, assignedTo: { equals: category.counsellor, mode: 'insensitive' }, preferredDate: new Date(`${preferredDate}T00:00:00.000Z`), status: { in: ['REQUESTED', 'ASSIGNED', 'CONFIRMED'] } }, select: { preferredTime: true, preferredEndTime: true } });
+      const overlaps = existing.some((request) => request.preferredTime < matchingSlot.endTime && matchingSlot.startTime < request.preferredEndTime);
+      if (overlaps) throw new ConflictException('That booking time was just taken. Choose another available slot.');
+      return tx.counsellingRequest.create({ data: { institutionId: actor.institutionId, studentId: student.id, categoryId, preferredDate: new Date(`${preferredDate}T00:00:00.000Z`), preferredTime, preferredEndTime: matchingSlot.endTime, details, assignedTo: category.counsellor }, include: { category: { select: { id: true, name: true } }, student: { select: { studentNumber: true, name: true } } } });
+    });
     return this.serialize(record);
   }
 

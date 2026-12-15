@@ -315,6 +315,7 @@ model CounsellingCategory {
   nameKey       String               @map("name_key")
   counsellor    String
   description   String               @default("") @db.Text
+  availability Json                 @default("[]") @db.JsonB
   active        Boolean              @default(true)
   createdAt     DateTime             @default(now()) @map("created_at")
   updatedAt     DateTime             @updatedAt @map("updated_at")
@@ -335,6 +336,7 @@ model CounsellingRequest {
   category      CounsellingCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)
   preferredDate DateTime            @map("preferred_date") @db.Date
   preferredTime String              @map("preferred_time")
+  preferredEndTime String           @map("preferred_end_time")
   details       String              @default("") @db.Text
   assignedTo    String              @map("assigned_to")
   status        String              @default("REQUESTED")
@@ -347,6 +349,7 @@ model CounsellingRequest {
 
   @@index([institutionId, status, submittedAt])
   @@index([institutionId, studentId, submittedAt])
+  @@index([institutionId, preferredDate, status, assignedTo], map: "counselling_requests_booking_lookup_idx")
   @@map("counselling_requests")
 }
 
