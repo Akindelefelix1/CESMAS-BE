@@ -175,10 +175,15 @@ export class CounsellingService {
     const record = await this.prisma.$transaction(async (tx) => {
       const lockKey = `${actor.institutionId}:${category.counsellor.toLocaleLowerCase('en')}:${preferredDate}`;
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
-      const existing = await tx.counsellingRequest.findMany({ where: { institutionId: actor.institutionId, assignedTo: { equals: category.counsellor, mode: 'insensitive' }, preferredDate: new Date(`${preferredDate}T00:00:00.000Z`), status: { in: ['REQUESTED', 'ASSIGNED', 'CONFIRMED'] } }, select: { preferredTime: true, preferredEndTime: true } });
-      const overlaps = existing.some((request) => request.preferredTime < matchingSlot.endTime && matchingSlot.startTime < request.preferredEndTime);
+      await tx.$queryRaw`SELECT id FROM counselling_categories WHERE id = ${categoryId}::uuid AND institution_id = ${actor.institutionId}::uuid FOR SHARE`;
+      const currentCategory = await tx.counsellingCategory.findFirst({ where: { id: categoryId, institutionId: actor.institutionId, active: true }, select: { counsellor: true, availability: true } });
+      if (!currentCategory || currentCategory.counsellor !== category.counsellor) throw new ConflictException('That counselling option changed. Refresh and choose an available option.');
+      const currentSlot = this.availableSlots(currentCategory.availability as AvailabilityWindow[], dayOfWeek).find((slot) => slot.startTime === preferredTime);
+      if (!currentSlot || currentSlot.endTime !== matchingSlot.endTime) throw new ConflictException('That booking schedule changed. Refresh and choose an available slot.');
+      const existing = await tx.counsellingRequest.findMany({ where: { institutionId: actor.institutionId, assignedTo: { equals: currentCategory.counsellor, mode: 'insensitive' }, preferredDate: new Date(`${preferredDate}T00:00:00.000Z`), status: { in: ['REQUESTED', 'ASSIGNED', 'CONFIRMED'] } }, select: { preferredTime: true, preferredEndTime: true } });
+      const overlaps = existing.some((request) => request.preferredTime < currentSlot.endTime && currentSlot.startTime < request.preferredEndTime);
       if (overlaps) throw new ConflictException('That booking time was just taken. Choose another available slot.');
-      return tx.counsellingRequest.create({ data: { institutionId: actor.institutionId, studentId: student.id, categoryId, preferredDate: new Date(`${preferredDate}T00:00:00.000Z`), preferredTime, preferredEndTime: matchingSlot.endTime, details, assignedTo: category.counsellor }, include: { category: { select: { id: true, name: true } }, student: { select: { studentNumber: true, name: true } } } });
+      return tx.counsellingRequest.create({ data: { institutionId: actor.institutionId, studentId: student.id, categoryId, preferredDate: new Date(`${preferredDate}T00:00:00.000Z`), preferredTime, preferredEndTime: currentSlot.endTime, details, assignedTo: currentCategory.counsellor }, include: { category: { select: { id: true, name: true } }, student: { select: { studentNumber: true, name: true } } } });
     });
     return this.serialize(record);
   }

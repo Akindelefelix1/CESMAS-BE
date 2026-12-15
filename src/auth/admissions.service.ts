@@ -597,7 +597,8 @@ export class AdmissionsService {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BadRequestException('Enter the email address used for the application.');
     const application = await this.prisma.admissionApplication.findFirst({ where: { applicationNumber, email }, include: { cycle: true } });
     if (!application) throw new NotFoundException('No application matches that reference and email address.');
-    return this.normalizeApplication(application);
+    const result = this.normalizeApplication(application);
+    return { id: result.id, status: result.status, feeStatus: result.feeStatus };
   }
 
   async startPublicApplicationPayment(applicationNumber: string, input: Record<string, unknown>) {
