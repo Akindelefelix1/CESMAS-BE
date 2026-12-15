@@ -131,11 +131,12 @@ export class AdmissionsService {
   async refreshApplicant(input: Record<string, unknown>) {
     const token = typeof input?.refreshToken === 'string' ? input.refreshToken : '';
     try {
-      const claims = await this.jwt.verifyAsync<{ sub: string; kind: string }>(token, { secret: this.config.getOrThrow<string>('JWT_REFRESH_SECRET') });
+      const claims = await this.jwt.verifyAsync<{ sub: string; kind: string; sessionExpiresAt?: number; iat?: number }>(token, { secret: this.config.getOrThrow<string>('JWT_REFRESH_SECRET') });
       if (claims.kind !== 'applicant') throw new UnauthorizedException();
       const account = await this.prisma.applicantAccount.findUnique({ where: { id: claims.sub } });
       if (!account?.emailVerifiedAt || !account.refreshHash || account.refreshHash !== this.hashApplicantToken(token)) throw new UnauthorizedException();
-      return this.issueApplicantSession(account);
+      const sessionExpiresAt = claims.sessionExpiresAt ?? (claims.iat ? (claims.iat + 24 * 60 * 60) * 1000 : Date.now() + 24 * 60 * 60_000);
+      return this.issueApplicantSession(account, sessionExpiresAt);
     } catch { throw new UnauthorizedException('Applicant session is invalid or expired. Sign in again.'); }
   }
 
@@ -220,12 +221,14 @@ export class AdmissionsService {
     return provided.length === expected.length && timingSafeEqual(provided, expected);
   }
   private hashApplicantToken(token: string): string { return createHash('sha256').update(token).digest('hex'); }
-  private async issueApplicantSession(account: { id: string; email: string; name: string; passwordHash?: string }) {
-    const payload = { sub: account.id, email: account.email, role: 'Applicant', kind: 'applicant' };
-    const accessToken = await this.jwt.signAsync(payload, { expiresIn: '15m' });
-    const refreshToken = await this.jwt.signAsync(payload, { secret: this.config.getOrThrow<string>('JWT_REFRESH_SECRET'), expiresIn: '7d' });
+  private async issueApplicantSession(account: { id: string; email: string; name: string; passwordHash?: string }, sessionExpiresAt = Date.now() + 24 * 60 * 60_000) {
+    const remainingSeconds = Math.floor((sessionExpiresAt - Date.now()) / 1000);
+    if (remainingSeconds <= 0) throw new UnauthorizedException('Your 24-hour session has expired. Sign in again to continue.');
+    const payload = { sub: account.id, email: account.email, role: 'Applicant', kind: 'applicant', sessionExpiresAt };
+    const accessToken = await this.jwt.signAsync(payload, { expiresIn: Math.min(15 * 60, remainingSeconds) });
+    const refreshToken = await this.jwt.signAsync(payload, { secret: this.config.getOrThrow<string>('JWT_REFRESH_SECRET'), expiresIn: remainingSeconds });
     await this.prisma.applicantAccount.update({ where: { id: account.id }, data: { refreshHash: this.hashApplicantToken(refreshToken) } });
-    return { accessToken, refreshToken, user: { id: account.id, email: account.email, name: account.name, role: 'Applicant' } };
+    return { accessToken, refreshToken, sessionExpiresAt: new Date(sessionExpiresAt).toISOString(), user: { id: account.id, email: account.email, name: account.name, role: 'Applicant' } };
   }
   private flutterwaveConfig() {
     const secretKey = this.config.get<string>('FLW_SECRET_KEY')?.trim();

@@ -140,7 +140,7 @@ export class AttendanceService {
 
   private counts(sessions: { status: string; marks: { status: string }[] }[]) {
     const closed = sessions.filter((item) => item.status === 'CLOSED');
-    const all = closed.flatMap((item) => item.marks);
+    const all = sessions.flatMap((item) => item.marks);
     const present = all.filter((item) => item.status === 'PRESENT').length;
     const late = all.filter((item) => item.status === 'LATE').length;
     const absent = all.filter((item) => item.status === 'ABSENT').length;

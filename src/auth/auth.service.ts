@@ -52,7 +52,7 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async login(email: string, password: string, rememberMe = false, requestContext?: { ipAddress?: string | undefined; userAgent?: string | undefined; requestId?: string | undefined }) {
+  async login(email: string, password: string, _rememberMe = false, requestContext?: { ipAddress?: string | undefined; userAgent?: string | undefined; requestId?: string | undefined }) {
     const candidates = await this.prisma.user.findMany({
       where: {
         email: email.trim().toLowerCase(),
@@ -74,7 +74,7 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
     if (matches.length > 1) throw new BadRequestException('This email and password match more than one institution account. Contact CESMAS support for help signing in.');
     const user = matches[0];
     if (!user) throw new UnauthorizedException('Invalid email or password');
-    const session = await this.issue(user, rememberMe);
+    const session = await this.issue(user);
     await this.prisma.institutionAuditEvent.create({ data: {
       id: randomUUID(),
       institutionId: user.institutionId, actorId: user.id, actorName: user.name, actorEmail: user.email,
@@ -751,20 +751,23 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private async issue(user: { id: string; email: string; name: string; role: string; institutionId?: string }, rememberMe = false) {
-    const payload = { sub: user.id, email: user.email, role: user.role };
-    const accessToken = await this.jwt.signAsync(payload, { expiresIn: '15m' });
-    const refreshToken = await this.jwt.signAsync({ ...payload, rememberMe }, { secret: this.config.getOrThrow<string>('JWT_REFRESH_SECRET'), expiresIn: rememberMe ? '30d' : '7d' });
+  private async issue(user: { id: string; email: string; name: string; role: string; institutionId?: string }, sessionExpiresAt = Date.now() + 24 * 60 * 60_000) {
+    const remainingSeconds = Math.floor((sessionExpiresAt - Date.now()) / 1000);
+    if (remainingSeconds <= 0) throw new UnauthorizedException('Your 24-hour session has expired. Sign in again to continue.');
+    const payload = { sub: user.id, email: user.email, role: user.role, sessionExpiresAt };
+    const accessToken = await this.jwt.signAsync(payload, { expiresIn: Math.min(15 * 60, remainingSeconds) });
+    const refreshToken = await this.jwt.signAsync(payload, { secret: this.config.getOrThrow<string>('JWT_REFRESH_SECRET'), expiresIn: remainingSeconds });
     await this.prisma.user.update({ where: { id: user.id }, data: { refreshHash: this.hash(refreshToken) } });
-    return { accessToken, refreshToken, ...(user.institutionId ? { institutionId: user.institutionId } : {}), user: { id: user.id, email: user.email, name: user.name, role: user.role } };
+    return { accessToken, refreshToken, sessionExpiresAt: new Date(sessionExpiresAt).toISOString(), ...(user.institutionId ? { institutionId: user.institutionId } : {}), user: { id: user.id, email: user.email, name: user.name, role: user.role } };
   }
 
   async refresh(token: string) {
     try {
-      const data = await this.jwt.verifyAsync<{ sub: string; rememberMe?: boolean }>(token, { secret: this.config.getOrThrow<string>('JWT_REFRESH_SECRET') });
+      const data = await this.jwt.verifyAsync<{ sub: string; sessionExpiresAt?: number; iat?: number }>(token, { secret: this.config.getOrThrow<string>('JWT_REFRESH_SECRET') });
       const user = await this.prisma.user.findUnique({ where: { id: data.sub } });
       if (!user?.active || user.refreshHash !== this.hash(token)) throw new UnauthorizedException();
-      return this.issue(user, data.rememberMe === true);
+      const sessionExpiresAt = data.sessionExpiresAt ?? (data.iat ? (data.iat + 24 * 60 * 60) * 1000 : Date.now() + 24 * 60 * 60_000);
+      return this.issue(user, sessionExpiresAt);
     } catch { throw new UnauthorizedException('Refresh token is invalid or expired'); }
   }
 
