@@ -125,7 +125,7 @@ export class EmailService {
     if (!response.ok) { this.logger.error(`Zoho Mail API returned HTTP ${response.status} while sending a student account email`); throw new ServiceUnavailableException('The student account email could not be sent. Check the Zoho Mail API settings.'); }
   }
 
-  async sendLoginAlert(email: string, administratorName: string, institutionName: string, unsubscribeToken: string): Promise<void> {
+  async sendLoginAlert(email: string, accountName: string, institutionName: string, unsubscribeToken: string): Promise<void> {
     const apiUrl = this.config.get<string>('ZOHO_MAIL_API_URL')?.trim();
     const from = this.config.get<string>('ZOHO_MAIL_FROM')?.trim();
     const fromName = this.config.get<string>('ZOHO_MAIL_FROM_NAME')?.trim();
@@ -134,14 +134,14 @@ export class EmailService {
     const origins = this.config.get<string[]>('frontendOrigins') ?? ['https://cesmas.onrender.com'];
     const unsubscribeUrl = new URL('/institution/login-alerts/unsubscribe', origins[0] ?? 'https://cesmas.onrender.com');
     unsubscribeUrl.searchParams.set('token', unsubscribeToken);
-    const safeName = this.escapeHtml(administratorName);
+    const safeName = this.escapeHtml(accountName);
     const safeInstitution = this.escapeHtml(institutionName);
     const loginTime = new Intl.DateTimeFormat('en-NG', { dateStyle: 'full', timeStyle: 'short', timeZone: 'Africa/Lagos' }).format(new Date());
     const payload = {
       fromAddress: from,
       toAddress: email,
       subject: `New CESMAS sign-in · ${institutionName.replace(/[\r\n]/g, ' ')}`,
-      content: `<p>Hello ${safeName},</p><p>Your CESMAS administrator account for <strong>${safeInstitution}</strong> was just used to sign in.</p><p><strong>Time:</strong> ${loginTime} (Africa/Lagos)</p><p>If this was you, no action is needed. If you do not recognize this sign-in, change your password and contact your institution support.</p><p>To stop receiving an email after each sign-in, <a href="${unsubscribeUrl.toString()}">open this secure notification settings link</a> and confirm that you want to turn login alerts off. You can turn them back on any time in CESMAS Profile settings.</p><p>Regards,<br><strong>${this.escapeHtml(fromName)}</strong></p>`,
+      content: `<p>Hello ${safeName},</p><p>Your CESMAS account for <strong>${safeInstitution}</strong> was just used to sign in.</p><p><strong>Time:</strong> ${loginTime} (Africa/Lagos)</p><p>If this was you, no action is needed. If you do not recognize this sign-in, change your password and contact your institution support.</p><p>To stop receiving an email after each sign-in, <a href="${unsubscribeUrl.toString()}">open this secure notification settings link</a> and confirm that you want to turn login alerts off. You can turn them back on any time in CESMAS Profile settings.</p><p>Regards,<br><strong>${this.escapeHtml(fromName)}</strong></p>`,
       mailFormat: 'html',
       askReceipt: 'no',
     };

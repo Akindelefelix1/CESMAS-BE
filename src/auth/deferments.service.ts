@@ -11,6 +11,26 @@ type DefermentActor = { id: string; institutionId: string; email: string; name: 
 export class DefermentsService {
   constructor(private readonly prisma: PrismaService) {}
 
+  private eventMatchesStudent(event: { scopeType: string; scopeName: string; cohort: string; academicSession: string }, student: { programme: string; level: string | null; entrySession: string | null }, registeredSessions: Set<string>, data: Record<string, unknown>) {
+    if (event.scopeType === 'Institution-wide') return true;
+    if (event.scopeType === 'Programme') return event.scopeName === student.programme;
+    if (event.scopeType === 'Academic session') return event.academicSession === student.entrySession || registeredSessions.has(event.academicSession);
+    const cohort = `${student.programme} · ${student.level ?? 'Professional programme'}`;
+    if (event.scopeType === 'Cohort' || event.scopeType === 'Student group') return event.scopeName === cohort || event.cohort === cohort;
+    if (event.scopeType !== 'Department' && event.scopeType !== 'Faculty') return false;
+
+    const programmes = Array.isArray(data.programmes) ? data.programmes : [];
+    const departments = Array.isArray(data.departments) ? data.departments : [];
+    const units = Array.isArray(data.units) ? data.units : [];
+    const programme = programmes.find((item) => item && typeof item === 'object' && 'name' in item && item.name === student.programme);
+    if (!programme || typeof programme !== 'object' || !('departmentId' in programme)) return false;
+    const department = departments.find((item) => item && typeof item === 'object' && 'id' in item && item.id === programme.departmentId);
+    if (event.scopeType === 'Department') return Boolean(department && typeof department === 'object' && 'name' in department && department.name === event.scopeName);
+    const unitId = department && typeof department === 'object' && 'unitId' in department ? department.unitId : undefined;
+    const unit = units.find((item) => item && typeof item === 'object' && 'id' in item && item.id === unitId);
+    return Boolean(unit && typeof unit === 'object' && 'name' in unit && unit.name === event.scopeName);
+  }
+
   private async actor(userId: string): Promise<DefermentActor> {
     const actor = await this.prisma.user.findUnique({ where: { id: userId }, select: { id: true, institutionId: true, email: true, name: true, role: true, active: true } });
     if (!actor?.active) throw new UnauthorizedException();
@@ -93,19 +113,17 @@ export class DefermentsService {
         where: { institutionId: actor.institutionId, status: 'Published', academicSession: { in: sessions } },
         select: { id: true, title: true, category: true, scopeType: true, scopeName: true, cohort: true, academicSession: true, courseCode: true },
         orderBy: [{ academicSession: 'asc' }, { startDate: 'asc' }, { startTime: 'asc' }],
+        take: 1000,
       }),
     ]) : [[], []];
     const registeredSessions = new Set(courseOptions.map(({ offering }) => offering.academicSession));
+    const structureConfig = student ? await this.prisma.institutionAcademicConfig.findUnique({ where: { institutionId: actor.institutionId }, select: { data: true } }) : null;
+    const structure = structureConfig?.data && typeof structureConfig.data === 'object' && !Array.isArray(structureConfig.data) ? structureConfig.data as Record<string, unknown> : {};
     const exams = examinationOptions.filter((event) => {
       const exam = event.category.toLowerCase().includes('examination') || event.title.toLowerCase().includes('exam');
       if (!exam) return false;
       if (event.courseCode && !courseOptions.some(({ offering }) => offering.academicSession === event.academicSession && offering.code.toLowerCase() === event.courseCode?.toLowerCase())) return false;
-      const cohort = `${student?.programme} · ${student?.level ?? 'Professional programme'}`;
-      if (event.scopeType === 'Institution-wide') return true;
-      if (event.scopeType === 'Programme') return event.scopeName === student?.programme;
-      if (event.scopeType === 'Academic session') return event.academicSession === student?.entrySession || registeredSessions.has(event.academicSession);
-      if (event.scopeType === 'Cohort' || event.scopeType === 'Student group') return event.scopeName === cohort || event.cohort === cohort;
-      return false;
+      return student ? this.eventMatchesStudent(event, student, registeredSessions, structure) : false;
     });
     const search = (typeof query.search === 'string' ? query.search : '').trim().slice(0, 200);
     const where: Prisma.StudentDefermentRequestWhereInput = {
@@ -165,10 +183,12 @@ export class DefermentsService {
       } else {
         const event = await this.prisma.calendarEvent.findFirst({ where: { id: course, institutionId: actor.institutionId, status: 'Published', academicSession: requestedSession }, select: { id: true, title: true, category: true, scopeType: true, scopeName: true, cohort: true, academicSession: true, courseCode: true } });
         const isExam = event && (event.category.toLowerCase().includes('examination') || event.title.toLowerCase().includes('exam'));
-        const cohort = `${student.programme} · ${student.level ?? 'Professional programme'}`;
-        const hasSessionAccess = event && (event.academicSession === student.entrySession || await this.prisma.courseRegistration.count({ where: { institutionId: actor.institutionId, studentId: student.id, status: 'APPROVED', offering: { academicSession: event.academicSession } } }) > 0);
-        const hasCourseRegistration = event?.courseCode ? await this.prisma.courseRegistration.count({ where: { institutionId: actor.institutionId, studentId: student.id, status: 'APPROVED', offering: { academicSession: requestedSession, code: { equals: event.courseCode, mode: 'insensitive' } } } }) > 0 : true;
-        const matchesStudent = event && hasCourseRegistration && (event.scopeType === 'Institution-wide' || (event.scopeType === 'Academic session' && hasSessionAccess) || (event.scopeType === 'Programme' && event.scopeName === student.programme) || ((event.scopeType === 'Cohort' || event.scopeType === 'Student group') && (event.scopeName === cohort || event.cohort === cohort)));
+        const registrationFilter: Prisma.CourseRegistrationWhereInput = { institutionId: actor.institutionId, studentId: student.id, status: 'APPROVED', offering: { academicSession: requestedSession, ...(event?.courseCode ? { code: { equals: event.courseCode, mode: 'insensitive' } } : {}) } };
+        const hasRegistration = await this.prisma.courseRegistration.findFirst({ where: registrationFilter, select: { id: true } });
+        const hasSessionAccess = event && (!event.courseCode || Boolean(hasRegistration)) && (event.academicSession === student.entrySession || Boolean(hasRegistration));
+        const config = event && ['Department', 'Faculty'].includes(event.scopeType) ? await this.prisma.institutionAcademicConfig.findUnique({ where: { institutionId: actor.institutionId }, select: { data: true } }) : null;
+        const structure = config?.data && typeof config.data === 'object' && !Array.isArray(config.data) ? config.data as Record<string, unknown> : {};
+        const matchesStudent = event && (event.scopeType === 'Academic session' ? Boolean(hasSessionAccess) : this.eventMatchesStudent(event, student, new Set(hasSessionAccess ? [event.academicSession] : []), structure));
         if (!isExam || !matchesStudent) throw new BadRequestException('Choose a published examination available to your student cohort in the requested academic session.');
         course = `${event.courseCode ? `${event.courseCode} · ` : ''}${event.title}`;
       }

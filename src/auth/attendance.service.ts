@@ -139,24 +139,25 @@ export class AttendanceService {
   }
 
   private counts(sessions: { status: string; marks: { status: string }[] }[]) {
-    const closed = sessions.filter((item) => item.status === 'CLOSED');
+    const closed = sessions.filter((item) => item.status.toUpperCase() === 'CLOSED');
     const all = sessions.flatMap((item) => item.marks);
-    const present = all.filter((item) => item.status === 'PRESENT').length;
-    const late = all.filter((item) => item.status === 'LATE').length;
-    const absent = all.filter((item) => item.status === 'ABSENT').length;
+    const present = all.filter((item) => item.status.toUpperCase() === 'PRESENT').length;
+    const late = all.filter((item) => item.status.toUpperCase() === 'LATE').length;
+    const absent = all.filter((item) => item.status.toUpperCase() === 'ABSENT').length;
     const attended = present + late;
-    return { classes: sessions.length, closedClasses: closed.length, openRegisters: sessions.filter((item) => item.status === 'OPEN').length, entries: all.length, present, late, absent, attendanceRate: all.length ? Math.round(attended * 100 / all.length) : 0 };
+    return { classes: sessions.length, closedClasses: closed.length, openRegisters: sessions.filter((item) => item.status.toUpperCase() === 'OPEN').length, entries: all.length, present, late, absent, attendanceRate: all.length ? Math.round(attended * 100 / all.length) : 0 };
   }
 
   private serialize(session: any, studentId?: string, eligibleStudents: any[] = []) {
     const markByStudent = new Map(session.marks.map((mark: any) => [mark.studentId, mark]));
     const roster = eligibleStudents.filter((student: any) => !studentId || student.id === studentId).map((student: any) => {
       const mark = markByStudent.get(student.id) as any;
-      return { id: mark?.id ?? `pending-${student.id}`, studentId: student.studentNumber, studentRecordId: student.id, studentName: student.name, programme: student.programme, level: student.level, status: mark ? (({ PRESENT: 'Present', LATE: 'Late', ABSENT: 'Absent' } as Record<string, string>)[mark.status] ?? mark.status) : 'Not marked', markedBy: mark?.markedBy ?? '', markedAt: mark?.markedAt?.toISOString() ?? '', attendanceMethod: mark?.attendanceMethod ?? null, distanceMeters: mark?.distanceMeters ?? null, note: mark?.note ?? null };
+      const markStatus = typeof mark?.status === 'string' ? mark.status.toUpperCase() : '';
+      return { id: mark?.id ?? `pending-${student.id}`, studentId: student.studentNumber, studentRecordId: student.id, studentName: student.name, programme: student.programme, level: student.level, status: mark ? (({ PRESENT: 'Present', LATE: 'Late', ABSENT: 'Absent' } as Record<string, string>)[markStatus] ?? mark.status) : 'Not marked', markedBy: mark?.markedBy ?? '', markedAt: mark?.markedAt?.toISOString() ?? '', attendanceMethod: mark?.attendanceMethod ?? null, distanceMeters: mark?.distanceMeters ?? null, note: mark?.note ?? null };
     });
     const marks = roster;
     const mine = studentId ? marks.find((mark: any) => mark.studentRecordId === studentId && mark.status !== 'Not marked') ?? null : null;
-    return { id: session.id, courseId: session.offeringId, courseCode: session.offering.code, courseTitle: session.offering.title, programme: session.offering.programme, level: session.offering.level, lecturer: session.offering.lecturer, academicSession: session.offering.academicSession, semester: session.offering.semester, date: session.classDate.toISOString().slice(0, 10), day: weekdays[session.classDate.getUTCDay()], startTime: session.startTime, endTime: session.endTime, location: session.location, studyMode: session.studyMode, emailNotifications: session.notifyByEmail ?? false, status: ({ SCHEDULED: 'Scheduled', OPEN: 'Open', CLOSED: 'Closed' } as Record<string, string>)[session.status] ?? session.status, geoFence: session.fenceLatitude === null ? null : { ...(studentId ? {} : { latitude: session.fenceLatitude, longitude: session.fenceLongitude }), radiusMeters: session.fenceRadius }, openedAt: session.openedAt?.toISOString() ?? null, closedAt: session.closedAt?.toISOString() ?? null, studentCount: studentId ? null : marks.length, present: marks.filter((item: any) => item.status === 'Present').length, late: marks.filter((item: any) => item.status === 'Late').length, absent: marks.filter((item: any) => item.status === 'Absent').length, myMark: mine, marks };
+    return { id: session.id, courseId: session.offeringId, courseCode: session.offering.code, courseTitle: session.offering.title, programme: session.offering.programme, level: session.offering.level, lecturer: session.offering.lecturer, academicSession: session.offering.academicSession, semester: session.offering.semester, date: session.classDate.toISOString().slice(0, 10), day: weekdays[session.classDate.getUTCDay()], startTime: session.startTime, endTime: session.endTime, location: session.location, studyMode: session.studyMode, emailNotifications: session.notifyByEmail ?? false, status: ({ SCHEDULED: 'Scheduled', OPEN: 'Open', CLOSED: 'Closed' } as Record<string, string>)[session.status] ?? session.status, geoFence: session.fenceLatitude === null ? null : { ...(studentId ? {} : { latitude: session.fenceLatitude, longitude: session.fenceLongitude }), radiusMeters: session.fenceRadius }, openedAt: session.openedAt?.toISOString() ?? null, closedAt: session.closedAt?.toISOString() ?? null, studentCount: studentId ? null : marks.length, present: marks.filter((item: any) => item.status.toUpperCase() === 'PRESENT').length, late: marks.filter((item: any) => item.status.toUpperCase() === 'LATE').length, absent: marks.filter((item: any) => item.status.toUpperCase() === 'ABSENT').length, myMark: mine, marks };
   }
 
   private reportRows(sessions: any[], studentId?: string) {
@@ -165,7 +166,8 @@ export class AttendanceService {
       if (studentId && mark.studentId !== studentId) continue;
       const key = `${session.offeringId}:${session.offering.academicSession}:${session.offering.semester}:${mark.studentId}`;
       const row = grouped.get(key) ?? { title: `${session.offering.code} · ${session.offering.title}`, programme: mark.student.programme, level: mark.student.level, session: session.offering.academicSession, studentId: mark.student.studentNumber, studentName: mark.student.name, classes: 0, attended: 0, absent: 0 };
-      row.classes++; if (mark.status === 'PRESENT' || mark.status === 'LATE') row.attended++; if (mark.status === 'ABSENT') row.absent++;
+      const status = mark.status.toUpperCase();
+      row.classes++; if (status === 'PRESENT' || status === 'LATE') row.attended++; if (status === 'ABSENT') row.absent++;
       grouped.set(key, row);
     }
     const rows = [...grouped.values()];
@@ -377,7 +379,7 @@ export class AttendanceService {
     const scoped = ownStudent ? null : await this.scopedSessions(actor); const allowedSessionIds = scoped ? scoped.filter((item) => item.status === 'CLOSED').map((item) => item.id) : undefined;
     const marks = await this.prisma.attendanceMark.findMany({ where: { institutionId: actor.institutionId, studentId: targetId, ...(allowedSessionIds ? { sessionId: { in: allowedSessionIds } } : {}), session: { status: 'CLOSED' } }, include: { session: { include: { offering: true } } }, orderBy: { markedAt: 'desc' } });
     const grouped = new Map<string, { courseCode: string; courseTitle: string; programme: string; academicSession: string; classes: number; present: number; late: number; absent: number }>();
-    for (const mark of marks) { const offer = mark.session.offering; const key = `${offer.id}:${offer.academicSession}:${offer.semester}`; const row = grouped.get(key) ?? { courseCode: offer.code, courseTitle: offer.title, programme: offer.programme, academicSession: offer.academicSession, classes: 0, present: 0, late: 0, absent: 0 }; row.classes++; if (mark.status === 'PRESENT') row.present++; else if (mark.status === 'LATE') row.late++; else row.absent++; grouped.set(key, row); }
+    for (const mark of marks) { const offer = mark.session.offering; const status = mark.status.toUpperCase(); const key = `${offer.id}:${offer.academicSession}:${offer.semester}`; const row = grouped.get(key) ?? { courseCode: offer.code, courseTitle: offer.title, programme: offer.programme, academicSession: offer.academicSession, classes: 0, present: 0, late: 0, absent: 0 }; row.classes++; if (status === 'PRESENT') row.present++; else if (status === 'LATE') row.late++; else row.absent++; grouped.set(key, row); }
     const courses = [...grouped.values()].map((item) => ({ ...item, attended: item.present + item.late, percentage: item.classes ? Math.round((item.present + item.late) * 100 / item.classes) : 0 }));
     const totals = courses.reduce((sum, item) => ({ classes: sum.classes + item.classes, present: sum.present + item.present, late: sum.late + item.late, absent: sum.absent + item.absent }), { classes: 0, present: 0, late: 0, absent: 0 });
     const attended = totals.present + totals.late;
