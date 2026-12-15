@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service';
 import { defaultPermissions } from './role-permissions';
@@ -10,6 +10,7 @@ const weekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Frida
 
 @Injectable()
 export class AttendanceService {
+  private readonly logger = new Logger(AttendanceService.name);
   constructor(private readonly prisma: PrismaService, private readonly email: EmailService) {}
 
   private async notifyClassStudents(tx: Prisma.TransactionClient, input: { actor: Actor; offering: { code: string; title: string }; offeringId: string; date: Date; startTime: string; endTime: string; location: string; studyMode: string; emailNotifications: boolean }) {
@@ -229,11 +230,13 @@ export class AttendanceService {
       const overlap = await tx.attendanceSession.findFirst({ where: { institutionId: actor.institutionId, offeringId: offering.id, classDate: date, startTime: { lt: end }, endTime: { gt: start } } });
       if (overlap) throw new BadRequestException('This course already has an overlapping class session at that time.');
       const session = await tx.attendanceSession.create({ data: { institutionId: actor.institutionId, offeringId: offering.id, createdById: actor.id, classDate: date, startTime: start, endTime: end, location, studyMode: mode, notifyByEmail: emailNotifications, status: 'SCHEDULED', ...fenceData }, include: { offering: true, marks: { include: { student: { select: { id: true, studentNumber: true, name: true, programme: true, level: true } } } } } });
-      const notification = await this.notifyClassStudents(tx, { actor, offering, offeringId: offering.id, date, startTime: start, endTime: end, location, studyMode: mode, emailNotifications });
-      return { session, notification };
+      return session;
     });
-    if (result.notification) await this.deliverClassNotificationEmails(result.notification, actor.institutionId, actor.name, result.notification.subject, result.notification.body);
-    return this.serialize(result.session);
+    try {
+      const notification = await this.notifyClassStudents(this.prisma, { actor, offering, offeringId: offering.id, date, startTime: start, endTime: end, location, studyMode: mode, emailNotifications });
+      if (notification) await this.deliverClassNotificationEmails(notification, actor.institutionId, actor.name, notification.subject, notification.body);
+    } catch (error) { this.logger.error(`Class ${result.id} was scheduled, but its notifications could not be recorded.`, error instanceof Error ? error.stack : undefined); }
+    return this.serialize(result);
   }
 
   async updateSession(userId: string, sessionId: string, input: SessionInput) {
@@ -276,11 +279,13 @@ export class AttendanceService {
         where: { id: current.id },
         include: { offering: true, marks: { include: { student: { select: { id: true, studentNumber: true, name: true, programme: true, level: true } } } } },
       });
-      const notification = await this.notifyClassStudents(tx, { actor, offering: current.offering, offeringId: current.offeringId, date, startTime: start, endTime: end, location, studyMode: mode, emailNotifications });
-      return { session, notification };
+      return session;
     });
-    if (result.notification) await this.deliverClassNotificationEmails(result.notification, actor.institutionId, actor.name, result.notification.subject, result.notification.body);
-    return this.serialize(result.session);
+    try {
+      const notification = await this.notifyClassStudents(this.prisma, { actor, offering: current.offering, offeringId: current.offeringId, date, startTime: start, endTime: end, location, studyMode: mode, emailNotifications });
+      if (notification) await this.deliverClassNotificationEmails(notification, actor.institutionId, actor.name, notification.subject, notification.body);
+    } catch (error) { this.logger.error(`Class ${result.id} was updated, but its notifications could not be recorded.`, error instanceof Error ? error.stack : undefined); }
+    return this.serialize(result);
   }
 
   async updateSessionStatus(userId: string, sessionId: string, statusValue: unknown) {
