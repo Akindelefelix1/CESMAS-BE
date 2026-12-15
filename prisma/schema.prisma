@@ -884,6 +884,7 @@ model AttendanceMark {
   longitude       Float?
   accuracy        Float?
   distanceMeters  Float?            @map("distance_meters")
+  attendanceMethod String?           @map("attendance_method")
   note            String?           @db.Text
 
   @@unique([sessionId, studentId])

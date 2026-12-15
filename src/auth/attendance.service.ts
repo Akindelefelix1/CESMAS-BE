@@ -13,7 +13,8 @@ export class AttendanceService {
   constructor(private readonly prisma: PrismaService, private readonly email: EmailService) {}
 
   private async notifyClassStudents(tx: Prisma.TransactionClient, input: { actor: Actor; offering: { code: string; title: string }; offeringId: string; date: Date; startTime: string; endTime: string; location: string; studyMode: string; emailNotifications: boolean }) {
-    const registrations = await tx.courseRegistration.findMany({ where: { institutionId: input.actor.institutionId, offeringId: input.offeringId, studyMode: input.studyMode, status: 'APPROVED' }, select: { student: { select: { email: true } } } });
+    const registrationModes = input.studyMode === 'Hybrid' ? ['On-site', 'Virtual'] : [input.studyMode];
+    const registrations = await tx.courseRegistration.findMany({ where: { institutionId: input.actor.institutionId, offeringId: input.offeringId, studyMode: { in: registrationModes }, status: 'APPROVED' }, select: { student: { select: { email: true } } } });
     const emails = [...new Set(registrations.map((row) => row.student.email.trim().toLowerCase()).filter(Boolean))];
     if (!emails.length) return null;
     const dateLabel = new Intl.DateTimeFormat('en-GB', { dateStyle: 'full', timeZone: 'UTC' }).format(input.date);
@@ -111,7 +112,8 @@ export class AttendanceService {
     for (const session of expired) {
       if (now < this.time(session.classDate, session.endTime, timeZone)) continue;
       await this.prisma.$transaction(async (tx) => {
-        const registrations = await tx.courseRegistration.findMany({ where: { institutionId, offeringId: session.offeringId, studyMode: session.studyMode, status: 'APPROVED' }, select: { studentId: true } });
+        const registrationModes = session.studyMode === 'Hybrid' ? ['On-site', 'Virtual'] : [session.studyMode];
+        const registrations = await tx.courseRegistration.findMany({ where: { institutionId, offeringId: session.offeringId, studyMode: { in: registrationModes }, status: 'APPROVED' }, select: { studentId: true } });
         const existing = await tx.attendanceMark.findMany({ where: { sessionId: session.id }, select: { studentId: true } });
         const marked = new Set(existing.map((item) => item.studentId));
         await tx.attendanceMark.createMany({ data: registrations.filter((item) => !marked.has(item.studentId)).map((item) => ({ institutionId, sessionId: session.id, studentId: item.studentId, status: 'ABSENT', markedBy: 'SYSTEM' })), skipDuplicates: true });
@@ -149,7 +151,7 @@ export class AttendanceService {
     const markByStudent = new Map(session.marks.map((mark: any) => [mark.studentId, mark]));
     const roster = eligibleStudents.filter((student: any) => !studentId || student.id === studentId).map((student: any) => {
       const mark = markByStudent.get(student.id) as any;
-      return { id: mark?.id ?? `pending-${student.id}`, studentId: student.studentNumber, studentRecordId: student.id, studentName: student.name, programme: student.programme, level: student.level, status: mark ? (({ PRESENT: 'Present', LATE: 'Late', ABSENT: 'Absent' } as Record<string, string>)[mark.status] ?? mark.status) : 'Not marked', markedBy: mark?.markedBy ?? '', markedAt: mark?.markedAt?.toISOString() ?? '', distanceMeters: mark?.distanceMeters ?? null, note: mark?.note ?? null };
+      return { id: mark?.id ?? `pending-${student.id}`, studentId: student.studentNumber, studentRecordId: student.id, studentName: student.name, programme: student.programme, level: student.level, status: mark ? (({ PRESENT: 'Present', LATE: 'Late', ABSENT: 'Absent' } as Record<string, string>)[mark.status] ?? mark.status) : 'Not marked', markedBy: mark?.markedBy ?? '', markedAt: mark?.markedAt?.toISOString() ?? '', attendanceMethod: mark?.attendanceMethod ?? null, distanceMeters: mark?.distanceMeters ?? null, note: mark?.note ?? null };
     });
     const marks = roster;
     const mine = studentId ? marks.find((mark: any) => mark.studentRecordId === studentId && mark.status !== 'Not marked') ?? null : null;
@@ -178,11 +180,12 @@ export class AttendanceService {
     const sessions = await this.scopedSessions(actor, student?.id);
     const permitted = await this.actorPermissionFlags(actor);
     const sessionRows = await Promise.all(sessions.map(async (item) => {
-      const eligible = await this.prisma.courseRegistration.findMany({ where: { institutionId: actor.institutionId, offeringId: item.offeringId, studyMode: item.studyMode, status: 'APPROVED' }, select: { student: { select: { id: true, studentNumber: true, name: true, programme: true, level: true } } } });
+      const registrationModes = item.studyMode === 'Hybrid' ? ['On-site', 'Virtual'] : [item.studyMode];
+      const eligible = await this.prisma.courseRegistration.findMany({ where: { institutionId: actor.institutionId, offeringId: item.offeringId, studyMode: { in: registrationModes }, status: 'APPROVED' }, select: { student: { select: { id: true, studentNumber: true, name: true, programme: true, level: true } } } });
       return { ...this.serialize(item, student?.id, eligible.map((registration) => registration.student)), canManage: permitted.canManage && await this.managerCanTouch(actor, item.offering, item.createdById), canCheckIn: Boolean(student && eligible.some((registration) => registration.student.id === student.id)) };
     }));
     const offerings = actor.role === 'Student' ? [] : await this.prisma.courseOffering.findMany({ where: { institutionId: actor.institutionId, ...(actor.role === 'Class Tutor' ? { programme: { in: (await this.tutorProgrammes(actor)) ?? [] } } : {}), ...(actor.role === 'Lecturer' ? { lecturer: { equals: actor.name, mode: 'insensitive' } } : {}), isOpen: true }, orderBy: [{ programme: 'asc' }, { code: 'asc' }] });
-    return { permissions: permitted, emailNotificationsAvailable: this.email.isConfigured(), summary: this.counts(sessions), programmes: [...new Set(sessions.map((item) => item.offering.programme))].sort(), sessions: sessionRows, reports: this.reportRows(sessions, student?.id), offerings: offerings.map((item) => ({ id: item.id, code: item.code, title: item.title, programme: item.programme, level: item.level, academicSession: item.academicSession, semester: item.semester, lecturer: item.lecturer, studyModes: item.studyModes })), student: student ? { id: student.id, studentNumber: student.studentNumber, name: student.name, programme: student.programme, level: student.level } : null };
+    return { permissions: permitted, emailNotificationsAvailable: this.email.isConfigured(), summary: this.counts(sessions), programmes: [...new Set(sessions.map((item) => item.offering.programme))].sort(), sessions: sessionRows, reports: this.reportRows(sessions, student?.id), offerings: offerings.map((item) => ({ id: item.id, code: item.code, title: item.title, programme: item.programme, level: item.level, academicSession: item.academicSession, semester: item.semester, lecturer: item.lecturer, studyModes: [...new Set([...(item.studyModes as string[]), 'Hybrid'])] })), student: student ? { id: student.id, studentNumber: student.studentNumber, name: student.name, programme: student.programme, level: student.level } : null };
   }
 
   private async actorPermissionFlags(actor: Actor) {
@@ -212,12 +215,12 @@ export class AttendanceService {
     const institution = await this.prisma.institution.findUnique({ where: { id: actor.institutionId }, select: { timezone: true } });
     const timeZone = institution?.timezone ?? 'Africa/Lagos';
     if (this.time(date, end, timeZone) <= Date.now()) throw new BadRequestException('Class end time must be in the future.');
-    if (!(offering.studyModes as string[]).includes(mode)) throw new BadRequestException('Choose a delivery mode available for this course.');
+    if (mode !== 'Hybrid' && !(offering.studyModes as string[]).includes(mode)) throw new BadRequestException('Choose a delivery mode available for this course.');
     const fence = input.geofence && typeof input.geofence === 'object' ? input.geofence as Record<string, unknown> : null;
     let fenceData: { fenceLatitude?: number; fenceLongitude?: number; fenceRadius?: number } = {};
     if (fence) {
       const lat = Number(fence.latitude), lon = Number(fence.longitude), radius = Number(fence.radiusMeters);
-      if (mode !== 'On-site' || !Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lon) || lon < -180 || lon > 180 || !Number.isInteger(radius) || radius < 20 || radius > 5000) throw new BadRequestException('Use valid on-site coordinates and a geofence radius from 20 to 5,000 metres.');
+      if (!['On-site', 'Hybrid'].includes(mode) || !Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lon) || lon < -180 || lon > 180 || !Number.isInteger(radius) || radius < 20 || radius > 5000) throw new BadRequestException('Use valid on-site coordinates and a geofence radius from 20 to 5,000 metres.');
       fenceData = { fenceLatitude: lat, fenceLongitude: lon, fenceRadius: radius };
     }
     const result = await this.prisma.$transaction(async (tx) => {
@@ -252,12 +255,12 @@ export class AttendanceService {
     if (emailNotifications && !this.email.isConfigured()) throw new BadRequestException('Email delivery is not configured. Ask your system administrator to configure email before enabling class emails.');
     if (!date || Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== dateValue || !start || !end || end <= start || !location || location.length > 240) throw new BadRequestException('Enter a valid date, time range and class location.');
     if (this.time(date, end, current.institution.timezone) <= Date.now()) throw new BadRequestException('Class end time must be in the future.');
-    if (!(current.offering.studyModes as string[]).includes(mode)) throw new BadRequestException('Choose a delivery mode available for this course.');
+    if (mode !== 'Hybrid' && !(current.offering.studyModes as string[]).includes(mode)) throw new BadRequestException('Choose a delivery mode available for this course.');
     const fence = input.geofence && typeof input.geofence === 'object' ? input.geofence as Record<string, unknown> : null;
     let fenceData: { fenceLatitude: number | null; fenceLongitude: number | null; fenceRadius: number | null } = { fenceLatitude: null, fenceLongitude: null, fenceRadius: null };
     if (fence) {
       const lat = Number(fence.latitude), lon = Number(fence.longitude), radius = Number(fence.radiusMeters);
-      if (mode !== 'On-site' || !Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lon) || lon < -180 || lon > 180 || !Number.isInteger(radius) || radius < 20 || radius > 5000) throw new BadRequestException('Use valid on-site coordinates and a geofence radius from 20 to 5,000 metres.');
+      if (!['On-site', 'Hybrid'].includes(mode) || !Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lon) || lon < -180 || lon > 180 || !Number.isInteger(radius) || radius < 20 || radius > 5000) throw new BadRequestException('Use valid on-site coordinates and a geofence radius from 20 to 5,000 metres.');
       fenceData = { fenceLatitude: lat, fenceLongitude: lon, fenceRadius: radius };
     }
     const result = await this.prisma.$transaction(async (tx) => {
@@ -297,7 +300,8 @@ export class AttendanceService {
     } else {
       if (session.status !== 'OPEN') throw new BadRequestException('Only an open register can be closed.');
       await this.prisma.$transaction(async (tx) => {
-        const registrations = await tx.courseRegistration.findMany({ where: { institutionId: actor.institutionId, offeringId: session.offeringId, studyMode: session.studyMode, status: 'APPROVED' }, select: { studentId: true } });
+        const registrationModes = session.studyMode === 'Hybrid' ? ['On-site', 'Virtual'] : [session.studyMode];
+        const registrations = await tx.courseRegistration.findMany({ where: { institutionId: actor.institutionId, offeringId: session.offeringId, studyMode: { in: registrationModes }, status: 'APPROVED' }, select: { studentId: true } });
         const marks = await tx.attendanceMark.findMany({ where: { sessionId: session.id }, select: { studentId: true } });
         const marked = new Set(marks.map((item) => item.studentId));
         await tx.attendanceMark.createMany({ data: registrations.filter((item) => !marked.has(item.studentId)).map((item) => ({ institutionId: actor.institutionId, sessionId: session.id, studentId: item.studentId, status: 'ABSENT', markedBy: 'SYSTEM' })), skipDuplicates: true });
@@ -315,14 +319,17 @@ export class AttendanceService {
     if (!session || session.status !== 'OPEN') throw new BadRequestException('This class attendance register is not open.');
     const now = Date.now();
     if (now < this.time(session.classDate, session.startTime, session.institution.timezone) || now >= this.time(session.classDate, session.endTime, session.institution.timezone)) throw new BadRequestException('Self check-in is available only during class time.');
-    const registration = await this.prisma.courseRegistration.findFirst({ where: { institutionId: actor.institutionId, studentId: student.id, offeringId: session.offeringId, status: 'APPROVED', studyMode: session.studyMode } });
+    if (session.studyMode === 'Hybrid' && input.attendanceMethod !== 'On-site' && input.attendanceMethod !== 'Virtual') throw new BadRequestException('Choose whether you are attending this hybrid class online or on-site.');
+    const attendanceMethod = session.studyMode === 'Hybrid' ? input.attendanceMethod as 'On-site' | 'Virtual' : session.studyMode as 'On-site' | 'Virtual';
+    const registrationModes = session.studyMode === 'Hybrid' ? ['On-site', 'Virtual'] : [session.studyMode];
+    const registration = await this.prisma.courseRegistration.findFirst({ where: { institutionId: actor.institutionId, studentId: student.id, offeringId: session.offeringId, status: 'APPROVED', studyMode: { in: registrationModes } } });
     if (!registration) {
-      const otherMode = await this.prisma.courseRegistration.findFirst({ where: { institutionId: actor.institutionId, studentId: student.id, offeringId: session.offeringId, status: 'APPROVED', studyMode: { not: session.studyMode } }, select: { studyMode: true } });
-      if (otherMode) throw new ForbiddenException(`Your approved registration is for ${otherMode.studyMode}, but this class is ${session.studyMode}. Review Course registration or contact your registrar.`);
-      throw new ForbiddenException('You need an approved registration for this course and delivery mode. Review Course registration or contact your registrar.');
+      const otherMode = await this.prisma.courseRegistration.findFirst({ where: { institutionId: actor.institutionId, studentId: student.id, offeringId: session.offeringId, status: 'APPROVED' }, select: { studyMode: true } });
+      if (otherMode && session.studyMode !== 'Hybrid') throw new ForbiddenException(`Your approved registration is for ${otherMode.studyMode}, but this class is ${session.studyMode}. Review Course registration or contact your registrar.`);
+      throw new ForbiddenException('You need an approved registration for this course. Review Course registration or contact your registrar.');
     }
     let coordinates: { latitude: number; longitude: number; accuracy: number; distance: number } | null = null;
-    if (session.fenceLatitude !== null) {
+    if (attendanceMethod === 'On-site' && session.fenceLatitude !== null) {
       const lat = Number(input.latitude), lon = Number(input.longitude), accuracy = Number(input.accuracy);
       if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lon) || lon < -180 || lon > 180 || !Number.isFinite(accuracy) || accuracy <= 0 || accuracy > Math.min(250, (session.fenceRadius ?? 100) * 1.5)) throw new BadRequestException('Could not verify your location accurately. Turn on precise location and try again.');
       const distance = this.distance(lat, lon, session.fenceLatitude, session.fenceLongitude!);
@@ -332,8 +339,8 @@ export class AttendanceService {
     const markedAt = new Date();
     const lateAt = this.time(session.classDate, session.startTime, session.institution.timezone) + 10 * 60_000;
     const status = markedAt.getTime() > lateAt ? 'LATE' : 'PRESENT';
-    await this.prisma.attendanceMark.upsert({ where: { sessionId_studentId: { sessionId: session.id, studentId: student.id } }, create: { institutionId: actor.institutionId, sessionId: session.id, studentId: student.id, status, markedBy: 'STUDENT', markedById: actor.id, markedAt, ...(coordinates ? { latitude: coordinates.latitude, longitude: coordinates.longitude, accuracy: coordinates.accuracy, distanceMeters: coordinates.distance } : {}) }, update: { status, markedBy: 'STUDENT', markedById: actor.id, markedAt, ...(coordinates ? { latitude: coordinates.latitude, longitude: coordinates.longitude, accuracy: coordinates.accuracy, distanceMeters: coordinates.distance } : {}) } });
-    return { status: status === 'LATE' ? 'Late' : 'Present', markedAt: markedAt.toISOString(), distanceMeters: coordinates ? Math.round(coordinates.distance) : null };
+    await this.prisma.attendanceMark.upsert({ where: { sessionId_studentId: { sessionId: session.id, studentId: student.id } }, create: { institutionId: actor.institutionId, sessionId: session.id, studentId: student.id, status, attendanceMethod, markedBy: 'STUDENT', markedById: actor.id, markedAt, ...(coordinates ? { latitude: coordinates.latitude, longitude: coordinates.longitude, accuracy: coordinates.accuracy, distanceMeters: coordinates.distance } : {}) }, update: { status, attendanceMethod, markedBy: 'STUDENT', markedById: actor.id, markedAt, ...(coordinates ? { latitude: coordinates.latitude, longitude: coordinates.longitude, accuracy: coordinates.accuracy, distanceMeters: coordinates.distance } : {}) } });
+    return { status: status === 'LATE' ? 'Late' : 'Present', attendanceMethod, markedAt: markedAt.toISOString(), distanceMeters: coordinates ? Math.round(coordinates.distance) : null };
   }
 
   async markStudent(userId: string, sessionId: string, studentRecordId: string, input: Record<string, unknown>) {
@@ -346,7 +353,7 @@ export class AttendanceService {
     if (!status) throw new BadRequestException('Choose Present, Late or Absent.');
     const [student, registration] = await Promise.all([
       this.prisma.student.findFirst({ where: { id: studentRecordId, institutionId: actor.institutionId } }),
-      this.prisma.courseRegistration.findFirst({ where: { institutionId: actor.institutionId, studentId: studentRecordId, offeringId: session.offeringId, studyMode: session.studyMode, status: 'APPROVED' } }),
+      this.prisma.courseRegistration.findFirst({ where: { institutionId: actor.institutionId, studentId: studentRecordId, offeringId: session.offeringId, studyMode: { in: session.studyMode === 'Hybrid' ? ['On-site', 'Virtual'] : [session.studyMode] }, status: 'APPROVED' } }),
     ]);
     if (!student || !registration) throw new NotFoundException('Student is not approved for this class.');
     const note = typeof input.note === 'string' ? input.note.trim().slice(0, 500) : '';
