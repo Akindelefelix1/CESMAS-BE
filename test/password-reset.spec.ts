@@ -47,7 +47,7 @@ describe('password reset', () => {
     await service.reset('admin@example.edu', 'institution', '654321', 'argon-hash');
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     expect(tx.passwordResetChallenge.deleteMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ id: 'challenge-id' }) }));
-    expect(tx.user.updateMany).toHaveBeenCalledWith({ where: { email: 'admin@example.edu', active: true }, data: { passwordHash: 'argon-hash', refreshHash: null } });
+    expect(tx.user.updateMany).toHaveBeenCalledWith({ where: { id: 'admin-id', email: 'admin@example.edu', active: true }, data: { passwordHash: 'argon-hash', refreshHash: null } });
   });
 
   it('counts incorrect code attempts and does not update the account', async () => {

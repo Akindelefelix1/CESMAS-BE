@@ -100,8 +100,13 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
   async requestPasswordReset(input: Record<string, unknown>) {
     const email = typeof input?.email === 'string' ? input.email.trim().toLowerCase() : '';
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BadRequestException('Enter a valid email address.');
-    const users = await this.prisma.user.findMany({ where: { email, active: true }, select: { id: true }, take: 2 });
-    if (users[0]) await this.passwordReset.request(email, 'institution', users[0].id, 'institution');
+    const institutionId = typeof input?.institutionId === 'string' ? input.institutionId.trim() : '';
+    if (institutionId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(institutionId)) throw new BadRequestException('Choose a valid institution account.');
+    const user = await this.prisma.user.findFirst({
+      where: { email, active: true, ...(institutionId ? { institutionId } : {}) },
+      include: { institution: { select: { name: true } } }, orderBy: { institutionId: 'asc' },
+    });
+    if (user) await this.passwordReset.request(email, institutionId ? 'institution:' + institutionId : 'institution', user.id, user.institution.name);
     return { message: 'If an active account matches that email, a password reset code has been sent.' };
   }
 
@@ -111,9 +116,12 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
     const password = typeof input?.password === 'string' ? input.password : '';
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !/^\d{6}$/.test(code)) throw new BadRequestException('Enter a valid email address and six-digit reset code.');
     if (password.length < 8 || password.length > 1024) throw new BadRequestException('Password must contain at least 8 characters and no more than 1024.');
-    await this.passwordReset.validate(email, 'institution', code);
+    const institutionId = typeof input?.institutionId === 'string' ? input.institutionId.trim() : '';
+    if (institutionId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(institutionId)) throw new BadRequestException('Choose a valid institution account.');
+    const accountType = institutionId ? 'institution:' + institutionId : 'institution';
+    await this.passwordReset.validate(email, accountType, code);
     const passwordHash = await argon2.hash(password);
-    await this.passwordReset.reset(email, 'institution', code, passwordHash);
+    await this.passwordReset.reset(email, accountType, code, passwordHash);
     return { success: true };
   }
 
@@ -728,12 +736,12 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private async issue(user: { id: string; email: string; name: string; role: string }, rememberMe = false) {
+  private async issue(user: { id: string; email: string; name: string; role: string; institutionId?: string }, rememberMe = false) {
     const payload = { sub: user.id, email: user.email, role: user.role };
     const accessToken = await this.jwt.signAsync(payload, { expiresIn: '15m' });
     const refreshToken = await this.jwt.signAsync({ ...payload, rememberMe }, { secret: this.config.getOrThrow<string>('JWT_REFRESH_SECRET'), expiresIn: rememberMe ? '30d' : '7d' });
     await this.prisma.user.update({ where: { id: user.id }, data: { refreshHash: this.hash(refreshToken) } });
-    return { accessToken, refreshToken, user: { id: user.id, email: user.email, name: user.name, role: user.role } };
+    return { accessToken, refreshToken, ...(user.institutionId ? { institutionId: user.institutionId } : {}), user: { id: user.id, email: user.email, name: user.name, role: user.role } };
   }
 
   async refresh(token: string) {

@@ -37,11 +37,12 @@ Apply new schema changes before deploying the API with `npm run prisma:migrate:d
 - `POST /api/v1/admissions/public/applicants/register` — creates a pending applicant account with an Argon2 password hash and sends an email verification code.
 - `POST /api/v1/admissions/public/applicants/verify` — verifies the six-digit code, creates the account, links earlier applications with the verified email, and returns an applicant session.
 - `POST /api/v1/admissions/public/applicants/login` and `/refresh` — issue and rotate applicant sessions. Applicant tokens use a separate guard and refresh hash from institution users.
-- `POST /api/v1/admissions/public/applicants/password/forgot` and `/password/reset` — send a short-lived reset code and update the applicant/student sign-in password; successful resets revoke existing refresh sessions.
+- `POST /api/v1/admissions/public/applicants/password/forgot` and `/password/reset` — send a short-lived reset code for the applicant tracking account; accepted Student accounts use the institution password reset endpoints.
 - `POST /api/v1/admissions/public/applicants/resend-verification` — resends a time-limited code subject to resend and attempt limits.
 - `POST /api/v1/admissions/public/cycles/:slug/applications` — requires a verified applicant session, validates and links the application to that account. Duplicate email submissions to the same cycle are rejected.
 - `GET /api/v1/admissions/public/applicants/applications` — lists only applications linked to the signed-in applicant account.
 - `POST /api/v1/admissions/public/applicants/student-session` — exchanges an accepted applicant's verified session for their institution-scoped Student session.
+- `GET /api/v1/admissions/my-application` — returns application history for the authenticated Student's institution and account email.
 - `POST /api/v1/admissions/public/applicants/logout` — revokes the applicant refresh token.
 - `POST /api/v1/admissions/public/applications/lookup` — retrieves an application when both the high-entropy application reference and matching email are supplied.
 - `POST /api/v1/admissions/public/applications/:applicationNumber/payment` — starts or reuses one Flutterwave checkout for a pending application fee; the applicant's email must match.

@@ -110,7 +110,7 @@ export class AdmissionsService {
     const email = typeof input?.email === 'string' ? input.email.trim().toLowerCase() : '';
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BadRequestException('Enter a valid email address.');
     const account = await this.prisma.applicantAccount.findUnique({ where: { email }, select: { id: true } });
-    if (account) await this.passwordReset.request(email, 'applicant', account.id, 'student and applicant');
+    if (account) await this.passwordReset.request(email, 'applicant', account.id, 'applicant');
     return { message: 'If an account matches that email, a password reset code has been sent.' };
   }
 
@@ -153,9 +153,22 @@ export class AdmissionsService {
     return applications.map((application) => this.normalizeApplication(application));
   }
 
+  async studentApplications(userId: string) {
+    const studentUser = await this.prisma.user.findUnique({ where: { id: userId }, select: { institutionId: true, email: true, active: true, role: true } });
+    if (!studentUser?.active) throw new UnauthorizedException();
+    if (studentUser.role !== 'Student') throw new ForbiddenException('Only a signed-in student can view their application status.');
+    const applications = await this.prisma.admissionApplication.findMany({
+      where: { institutionId: studentUser.institutionId, email: { equals: studentUser.email, mode: 'insensitive' } },
+      include: { cycle: true }, orderBy: { submittedAt: 'desc' },
+    });
+    return { applications: applications.map((application) => this.normalizeApplication(application)) };
+  }
+
   async exchangeAcceptedApplicantSession(accountId: string, requestedInstitutionId?: unknown) {
+    const account = await this.prisma.applicantAccount.findUnique({ where: { id: accountId }, select: { email: true, name: true, passwordHash: true } });
+    if (!account) throw new UnauthorizedException('Applicant account not found.');
     const accepted = await this.prisma.admissionApplication.findMany({
-      where: { applicantAccountId: accountId, status: 'ACCEPTED' },
+      where: { applicantAccountId: accountId, email: { equals: account.email, mode: 'insensitive' }, status: 'ACCEPTED' },
       select: { id: true, institutionId: true, name: true, email: true, phone: true, programme: true, cycle: { select: { academicSession: true, programmeType: true } }, institution: { select: { name: true } } },
       orderBy: { updatedAt: 'desc' },
     });
@@ -163,16 +176,20 @@ export class AdmissionsService {
     if (!institutionIds.length) throw new ForbiddenException('Your admission has not been accepted yet. You can continue tracking your application in the applicant portal.');
     if (requestedInstitutionId !== undefined && (typeof requestedInstitutionId !== 'string' || !institutionIds.includes(requestedInstitutionId))) throw new BadRequestException('Choose one of the institutions where your admission has been accepted.');
     if (institutionIds.length > 1 && requestedInstitutionId === undefined) return { institutions: accepted.filter((application, index, rows) => rows.findIndex((row) => row.institutionId === application.institutionId) === index).map((application) => ({ id: application.institutionId, name: application.institution.name })) };
-    const account = await this.prisma.applicantAccount.findUnique({ where: { id: accountId }, select: { email: true, name: true, passwordHash: true } });
-    if (!account) throw new UnauthorizedException('Applicant account not found.');
     const institutionId = typeof requestedInstitutionId === 'string' ? requestedInstitutionId : institutionIds[0];
     const admission = accepted.find((application) => application.institutionId === institutionId);
     if (!admission) throw new ConflictException('The accepted application could not be loaded. Contact your institution.');
     const studentUser = await this.prisma.$transaction(async (tx) => {
-      let user = await tx.user.findUnique({ where: { institutionId_email: { institutionId: admission.institutionId, email: account.email } } });
+      const userCandidates = await tx.user.findMany({ where: { institutionId: admission.institutionId, email: { equals: account.email, mode: 'insensitive' } }, take: 2 });
+      if (userCandidates.length > 1) throw new ConflictException('Multiple institution accounts use this email. Contact your institution to resolve the duplicate accounts.');
+      let user = userCandidates[0] ?? null;
       if (user && (user.role !== 'Student' || !user.active)) throw new ConflictException('A non-student or inactive account already uses this email at the institution. Contact your institution to resolve the account.');
       if (!user) user = await tx.user.create({ data: { institutionId: admission.institutionId, email: account.email, name: admission.name || account.name, passwordHash: account.passwordHash, role: 'Student', active: true } });
-      let student = await tx.student.findUnique({ where: { institutionId_email: { institutionId: admission.institutionId, email: account.email } } });
+      else if (user.email !== account.email) user = await tx.user.update({ where: { id: user.id }, data: { email: account.email } });
+      const studentCandidates = await tx.student.findMany({ where: { institutionId: admission.institutionId, email: { equals: account.email, mode: 'insensitive' } }, take: 2 });
+      if (studentCandidates.length > 1) throw new ConflictException('Multiple student records use this email. Contact your institution to resolve the duplicate records.');
+      let student = studentCandidates[0] ?? null;
+      if (student && student.email !== account.email) student = await tx.student.update({ where: { id: student.id }, data: { email: account.email } });
       if (!student) {
         const institution = await tx.institution.findUnique({ where: { id: admission.institutionId }, select: { timezone: true } });
         const year = new Intl.DateTimeFormat('en', { timeZone: institution?.timezone ?? 'Africa/Lagos', year: 'numeric' }).format(new Date());
@@ -407,10 +424,16 @@ export class AdmissionsService {
         const studentNumber = `CES/${academicYear}/${randomBytes(10).toString('hex').toUpperCase()}`;
         const email = current.email.trim().toLowerCase();
         const applicantAccount = current.applicantAccountId ? await tx.applicantAccount.findUnique({ where: { id: current.applicantAccountId }, select: { passwordHash: true } }) : null;
-        const existingUser = await tx.user.findFirst({ where: { institutionId: actor.institutionId, email }, select: { id: true, role: true, active: true } });
+        const userCandidates = await tx.user.findMany({ where: { institutionId: actor.institutionId, email: { equals: email, mode: 'insensitive' } }, select: { id: true, email: true, role: true, active: true }, take: 2 });
+        if (userCandidates.length > 1) throw new ConflictException('Multiple institution accounts use this email. Resolve the duplicate accounts before accepting this application.');
+        const existingUser = userCandidates[0] ?? null;
         if (existingUser && (existingUser.role !== 'Student' || !existingUser.active)) throw new ConflictException('A non-student or inactive account already uses this email at the institution. Resolve the account before accepting this application.');
         if (!existingUser) await tx.user.create({ data: { institutionId: actor.institutionId, email, name: current.name, passwordHash: applicantAccount?.passwordHash ?? await argon2.hash(randomBytes(32).toString('hex')), role: 'Student', active: true } });
-        const existingStudent = await tx.student.findFirst({ where: { institutionId: actor.institutionId, email: { equals: email, mode: 'insensitive' } }, select: { id: true } });
+        else if (existingUser.email !== email) await tx.user.update({ where: { id: existingUser.id }, data: { email } });
+        const existingStudents = await tx.student.findMany({ where: { institutionId: actor.institutionId, email: { equals: email, mode: 'insensitive' } }, select: { id: true, email: true }, take: 2 });
+        if (existingStudents.length > 1) throw new ConflictException('Multiple student records use this email. Resolve the duplicate records before accepting this application.');
+        let existingStudent = existingStudents[0] ?? null;
+        if (existingStudent && existingStudent.email !== email) existingStudent = await tx.student.update({ where: { id: existingStudent.id }, data: { email }, select: { id: true, email: true } });
         const academicConfig = await tx.institutionAcademicConfig.findUnique({ where: { institutionId: actor.institutionId }, select: { data: true } });
         const structure = academicConfig?.data && typeof academicConfig.data === 'object' && !Array.isArray(academicConfig.data) ? academicConfig.data as Record<string, unknown> : {};
         const configuredProgrammes = Array.isArray(structure.programmes) ? structure.programmes : [];

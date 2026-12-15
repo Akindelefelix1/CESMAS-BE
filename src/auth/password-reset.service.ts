@@ -9,7 +9,7 @@ export class PasswordResetService {
   private readonly logger = new Logger(PasswordResetService.name);
   constructor(private readonly prisma: PrismaService, private readonly config: ConfigService, private readonly email: EmailService) {}
 
-  async request(email: string, accountType: 'institution' | 'applicant', accountId: string, label: string): Promise<void> {
+  async request(email: string, accountType: string, accountId: string, label: string): Promise<void> {
     const now = new Date();
     const current = await this.prisma.passwordResetChallenge.findUnique({ where: { email_accountType: { email, accountType } } });
     if (current && now.getTime() - current.lastSentAt.getTime() < 60_000) return;
@@ -34,24 +34,24 @@ export class PasswordResetService {
     }
   }
 
-  async reset(email: string, accountType: 'institution' | 'applicant', code: string, passwordHash: string): Promise<void> {
+  async reset(email: string, accountType: string, code: string, passwordHash: string): Promise<void> {
     const challenge = await this.validChallenge(email, accountType, code);
     const now = new Date();
     await this.prisma.$transaction(async (tx) => {
       const removed = await tx.passwordResetChallenge.deleteMany({ where: { id: challenge.id, codeHash: challenge.codeHash, attempts: { lt: 5 }, expiresAt: { gt: now } } });
       if (removed.count !== 1) throw new ConflictException('This reset code has already been used. Request another code.');
-      const updated = accountType === 'institution'
-        ? await tx.user.updateMany({ where: { email, active: true }, data: { passwordHash, refreshHash: null } })
-        : await tx.applicantAccount.updateMany({ where: { id: challenge.accountId, email }, data: { passwordHash, refreshHash: null } });
+      const updated = accountType === 'applicant'
+        ? await tx.applicantAccount.updateMany({ where: { id: challenge.accountId, email }, data: { passwordHash, refreshHash: null } })
+        : await tx.user.updateMany({ where: { id: challenge.accountId, email, active: true }, data: { passwordHash, refreshHash: null } });
       if (updated.count !== 1) throw new UnauthorizedException('This account is unavailable. Request a new reset code.');
     });
   }
 
-  async validate(email: string, accountType: 'institution' | 'applicant', code: string): Promise<void> {
+  async validate(email: string, accountType: string, code: string): Promise<void> {
     await this.validChallenge(email, accountType, code);
   }
 
-  private async validChallenge(email: string, accountType: 'institution' | 'applicant', code: string) {
+  private async validChallenge(email: string, accountType: string, code: string) {
     const challenge = await this.prisma.passwordResetChallenge.findUnique({ where: { email_accountType: { email, accountType } } });
     const now = new Date();
     if (!challenge || challenge.expiresAt <= now || challenge.attempts >= 5) throw new BadRequestException('The reset code is invalid or expired. Request another code.');
