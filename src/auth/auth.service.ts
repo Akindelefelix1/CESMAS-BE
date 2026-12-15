@@ -406,7 +406,13 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
     const expiresAt = new Date(Date.now() + institutionInvitationLifetimeMs);
     const updated = await this.prisma.invitation.updateMany({ where: { id: invitation.id, acceptedAt: null, tokenHash: invitation.tokenHash }, data: { tokenHash, expiresAt, inviterId: actor.id } });
     if (updated.count !== 1) throw new ConflictException('This invitation changed while it was being resent. Refresh the directory and try again.');
-    try { await this.email.sendInstitutionInvitation(invitation.email, actor.institution.name, actor.name, invitation.role, token); }
+    try {
+      if (invitation.role === 'Student') {
+        const student = await this.prisma.student.findFirst({ where: { institutionId: actor.institutionId, email: { equals: invitation.email, mode: 'insensitive' } }, select: { name: true, studentNumber: true, programme: true } });
+        if (!student) throw new NotFoundException('The student record linked to this setup email could not be found.');
+        await this.email.sendStudentWelcome(invitation.email, actor.institution.name, student.name, student.studentNumber, student.programme, token);
+      } else await this.email.sendInstitutionInvitation(invitation.email, actor.institution.name, actor.name, invitation.role, token);
+    }
     catch (error) {
       await this.prisma.invitation.updateMany({ where: { id: invitation.id, acceptedAt: null, tokenHash }, data: { tokenHash: invitation.tokenHash, expiresAt: invitation.expiresAt, inviterId: invitation.inviterId } });
       throw error;
@@ -444,19 +450,28 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
   async acceptInstitutionInvitation(input: { token?: unknown; name?: unknown; password?: unknown }) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new BadRequestException('Provide a valid invitation response.');
     const token = typeof input.token === 'string' ? input.token.trim() : '';
-    const name = typeof input.name === 'string' ? input.name.trim() : '';
+    let name = typeof input.name === 'string' ? input.name.trim() : '';
     const password = typeof input.password === 'string' ? input.password : '';
     if (token.length !== 64 || !/^[a-f0-9]{64}$/.test(token)) throw new BadRequestException('This invitation link is invalid.');
-    if (name.length < 2 || name.length > 120) throw new BadRequestException('Enter your full name.');
     if (password.length < 8) throw new BadRequestException('Password must contain at least 8 characters.');
     if (password.length > 1024) throw new BadRequestException('Password must be no longer than 1024 characters.');
     const invitation = await this.prisma.invitation.findUnique({ where: { tokenHash: this.hash(token) }, include: { institution: { select: { name: true } } } });
     if (!invitation || invitation.acceptedAt || invitation.expiresAt <= new Date()) throw new BadRequestException('This invitation was already used, has expired, or is no longer valid. Ask your institution administrator to resend it from Administration; the new link is valid for seven days.');
+    if (invitation.role === 'Student') {
+      const student = await this.prisma.student.findFirst({ where: { institutionId: invitation.institutionId, email: { equals: invitation.email, mode: 'insensitive' } }, select: { name: true } });
+      if (!student) throw new ConflictException('The student record linked to this account could not be found. Contact your institution.');
+      name = student.name;
+    } else if (name.length < 2 || name.length > 120) throw new BadRequestException('Enter your full name.');
     const passwordHash = await argon2.hash(password);
     const user = await this.prisma.$transaction(async (tx) => {
-      const created = await tx.user.create({ data: { institutionId: invitation.institutionId, email: invitation.email, name, role: invitation.role, passwordHash, active: true } });
-      await tx.invitation.update({ where: { id: invitation.id }, data: { acceptedAt: new Date() } });
-      return created;
+      let account = await tx.user.findUnique({ where: { institutionId_email: { institutionId: invitation.institutionId, email: invitation.email } } });
+      if (account) {
+        if (invitation.role !== 'Student' || account.role !== 'Student' || !account.active) throw new ConflictException('An account already exists for this invitation email. Sign in or contact your institution administrator.');
+        account = await tx.user.update({ where: { id: account.id }, data: { name, passwordHash, refreshHash: null } });
+      } else account = await tx.user.create({ data: { institutionId: invitation.institutionId, email: invitation.email, name, role: invitation.role, passwordHash, active: true } });
+      const accepted = await tx.invitation.updateMany({ where: { id: invitation.id, tokenHash: this.hash(token), acceptedAt: null, expiresAt: { gt: new Date() } }, data: { acceptedAt: new Date() } });
+      if (accepted.count !== 1) throw new ConflictException('This invitation has already been used or expired. Ask your institution to send another.');
+      return account;
     }).catch((error: unknown) => { if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002') throw new ConflictException('An account already exists for this invitation email. Sign in or contact your institution administrator.'); throw error; });
     return { ...(await this.issue(user)), institutionName: invitation.institution.name };
   }

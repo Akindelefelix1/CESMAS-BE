@@ -1,10 +1,10 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
-import { createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import { ConfigService } from '@nestjs/config';
-import { Prisma } from '@prisma/client';
+import { Prisma, type Student } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service';
 import { defaultPermissions } from './role-permissions';
-import { EmailService } from './email.service';
+import { EmailService, institutionInvitationLifetimeMs } from './email.service';
 
 const validStatuses = ['ACTIVE', 'PENDING', 'ON_LEAVE'] as const;
 const validLevels = ['100 Level', '200 Level', '300 Level', '400 Level', '500 Level', '600 Level', 'Postgraduate'];
@@ -249,11 +249,35 @@ export class StudentsService {
     const programme = (await this.programmeOptions(actor.institutionId)).find((item) => item.name === data.programme)!;
     if (programme.type === 'Professional') data.level = null;
     else if (!data.level) throw new BadRequestException('Choose an academic level for this programme.');
-    const institution = await this.prisma.institution.findUnique({ where: { id: actor.institutionId }, select: { timezone: true } });
+    const existingAccount = await this.prisma.user.findUnique({ where: { institutionId_email: { institutionId: actor.institutionId, email: String(data.email) } }, select: { id: true } });
+    if (existingAccount) throw new ConflictException('A CESMAS account already exists for this email in your institution. The student can sign in or reset their password.');
+    const activeInvitation = await this.prisma.invitation.findFirst({ where: { institutionId: actor.institutionId, email: String(data.email), acceptedAt: null, expiresAt: { gt: new Date() } } });
+    if (activeInvitation) throw new ConflictException('A student portal setup email has already been sent to this address.');
+    const institution = await this.prisma.institution.findUnique({ where: { id: actor.institutionId }, select: { name: true, timezone: true } });
     const academicYear = new Intl.DateTimeFormat('en', { timeZone: institution?.timezone ?? 'Africa/Lagos', year: 'numeric' }).format(new Date());
     const studentNumber = `CES/${academicYear}/${randomBytes(10).toString('hex').toUpperCase()}`;
-    try { return this.normalize(await this.prisma.student.create({ data: { ...data, institutionId: actor.institutionId, studentNumber } as Prisma.StudentUncheckedCreateInput })); }
-    catch (error) { return this.rethrowConflict(error); }
+    const token = randomBytes(32).toString('hex');
+    const invitationExpiresAt = new Date(Date.now() + institutionInvitationLifetimeMs);
+    let student: Student;
+    let invitationId = '';
+    try {
+      student = await this.prisma.$transaction(async (tx) => {
+        const createdStudent = await tx.student.create({ data: { ...data, institutionId: actor.institutionId, studentNumber } as Prisma.StudentUncheckedCreateInput });
+        const invitation = await tx.invitation.create({ data: { institutionId: actor.institutionId, inviterId: actor.id, email: String(data.email), role: 'Student', tokenHash: createHash('sha256').update(token).digest('hex'), expiresAt: invitationExpiresAt } });
+        invitationId = invitation.id;
+        return createdStudent;
+      });
+    } catch (error) { return this.rethrowConflict(error); }
+    try {
+      await this.email.sendStudentWelcome(String(data.email), institution?.name ?? 'your institution', String(data.name), studentNumber, String(data.programme), token);
+    } catch (error) {
+      await this.prisma.$transaction(async (tx) => {
+        if (invitationId) await tx.invitation.deleteMany({ where: { id: invitationId, acceptedAt: null } });
+        await tx.student.deleteMany({ where: { id: student.id, institutionId: actor.institutionId } });
+      });
+      throw error;
+    }
+    return this.normalize(student);
   }
 
   async update(userId: string, studentNumber: string, input: Record<string, unknown>) {

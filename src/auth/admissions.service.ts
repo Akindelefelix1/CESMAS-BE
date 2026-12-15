@@ -5,7 +5,7 @@ import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../database/prisma.service';
 import { Prisma } from '@prisma/client';
-import { EmailService } from './email.service';
+import { EmailService, institutionInvitationLifetimeMs } from './email.service';
 import { defaultPermissions } from './role-permissions';
 import { PasswordResetService } from './password-reset.service';
 import { AuthService } from './auth.service';
@@ -413,13 +413,13 @@ export class AdmissionsService {
     const toDb: Record<string, string> = { 'Payment required': 'PAYMENT_REQUIRED', 'Under review': 'UNDER_REVIEW', 'Offer issued': 'OFFER_ISSUED', Accepted: 'ACCEPTED', 'Documents needed': 'DOCUMENTS_NEEDED', Declined: 'DECLINED' };
     const status = toDb[String(input.status)];
     if (!status) throw new BadRequestException('Choose a valid application decision.');
-    const updated = await this.prisma.$transaction(async (tx) => {
+    const result = await this.prisma.$transaction(async (tx) => {
       const current = await tx.admissionApplication.findFirst({ where: { applicationNumber, institutionId: actor.institutionId }, include: { cycle: true } });
       if (!current) throw new NotFoundException('Admission application not found.');
       if (current.feeStatus === 'PENDING' && status !== 'PAYMENT_REQUIRED') throw new ConflictException('The application fee must be paid before admissions review.');
       const application = await tx.admissionApplication.update({ where: { id: current.id }, data: { status }, include: { cycle: true } });
       if (status === 'ACCEPTED') {
-        const institution = await tx.institution.findUnique({ where: { id: actor.institutionId }, select: { timezone: true } });
+        const institution = await tx.institution.findUnique({ where: { id: actor.institutionId }, select: { name: true, timezone: true } });
         const academicYear = new Intl.DateTimeFormat('en', { timeZone: institution?.timezone ?? 'Africa/Lagos', year: 'numeric' }).format(new Date());
         const studentNumber = `CES/${academicYear}/${randomBytes(10).toString('hex').toUpperCase()}`;
         const email = current.email.trim().toLowerCase();
@@ -428,12 +428,12 @@ export class AdmissionsService {
         if (userCandidates.length > 1) throw new ConflictException('Multiple institution accounts use this email. Resolve the duplicate accounts before accepting this application.');
         const existingUser = userCandidates[0] ?? null;
         if (existingUser && (existingUser.role !== 'Student' || !existingUser.active)) throw new ConflictException('A non-student or inactive account already uses this email at the institution. Resolve the account before accepting this application.');
-        if (!existingUser) await tx.user.create({ data: { institutionId: actor.institutionId, email, name: current.name, passwordHash: applicantAccount?.passwordHash ?? await argon2.hash(randomBytes(32).toString('hex')), role: 'Student', active: true } });
-        else if (existingUser.email !== email) await tx.user.update({ where: { id: existingUser.id }, data: { email } });
-        const existingStudents = await tx.student.findMany({ where: { institutionId: actor.institutionId, email: { equals: email, mode: 'insensitive' } }, select: { id: true, email: true }, take: 2 });
+        if (!existingUser && applicantAccount) await tx.user.create({ data: { institutionId: actor.institutionId, email, name: current.name, passwordHash: applicantAccount.passwordHash, role: 'Student', active: true } });
+        else if (existingUser && existingUser.email !== email) await tx.user.update({ where: { id: existingUser.id }, data: { email } });
+        const existingStudents = await tx.student.findMany({ where: { institutionId: actor.institutionId, email: { equals: email, mode: 'insensitive' } }, select: { id: true, email: true, name: true, studentNumber: true, programme: true }, take: 2 });
         if (existingStudents.length > 1) throw new ConflictException('Multiple student records use this email. Resolve the duplicate records before accepting this application.');
         let existingStudent = existingStudents[0] ?? null;
-        if (existingStudent && existingStudent.email !== email) existingStudent = await tx.student.update({ where: { id: existingStudent.id }, data: { email }, select: { id: true, email: true } });
+        if (existingStudent && existingStudent.email !== email) existingStudent = await tx.student.update({ where: { id: existingStudent.id }, data: { email }, select: { id: true, email: true, name: true, studentNumber: true, programme: true } });
         const academicConfig = await tx.institutionAcademicConfig.findUnique({ where: { institutionId: actor.institutionId }, select: { data: true } });
         const structure = academicConfig?.data && typeof academicConfig.data === 'object' && !Array.isArray(academicConfig.data) ? academicConfig.data as Record<string, unknown> : {};
         const configuredProgrammes = Array.isArray(structure.programmes) ? structure.programmes : [];
@@ -442,13 +442,30 @@ export class AdmissionsService {
           where: { institutionId_email: { institutionId: actor.institutionId, email } },
           create: { institutionId: actor.institutionId, studentNumber, name: current.name, email, phone: current.phone, programme: current.programme, level: isProfessionalProgramme ? null : '100 Level', status: 'PENDING', entrySession: current.cycle.academicSession },
           update: {},
-          select: { id: true },
+          select: { id: true, name: true, studentNumber: true, programme: true },
         });
+        await tx.invitation.deleteMany({ where: { institutionId: actor.institutionId, email: { equals: email, mode: 'insensitive' }, role: 'Student', acceptedAt: null } });
+        let studentSetup: { email: string; name: string; studentNumber: string; programme: string; institutionName: string; token: string } | null = null;
+        if (!applicantAccount) {
+          const token = randomBytes(32).toString('hex');
+          await tx.invitation.create({ data: { institutionId: actor.institutionId, inviterId: actor.id, email, role: 'Student', tokenHash: this.hashApplicantToken(token), expiresAt: new Date(Date.now() + institutionInvitationLifetimeMs) } });
+          studentSetup = { email, name: student.name, studentNumber: student.studentNumber, programme: student.programme, institutionName: institution?.name ?? 'your institution', token };
+        }
         await tx.financeTransaction.updateMany({ where: { institutionId: actor.institutionId, studentId: null, admissionPayment: { applicationId: current.id } }, data: { studentId: student.id } });
+        return { application, studentSetup };
       }
-      return application;
+      return { application, studentSetup: null };
     });
-    return this.normalizeApplication(updated);
+    if (result.studentSetup) {
+      try {
+        const setup = result.studentSetup;
+        await this.email.sendStudentWelcome(setup.email, setup.institutionName, setup.name, setup.studentNumber, setup.programme, setup.token);
+      } catch (error) {
+        this.logger.error(`Application ${applicationNumber} was accepted but the student setup email failed: ${error instanceof Error ? error.message : String(error)}`);
+        throw new ServiceUnavailableException('The application was accepted, but the student setup email could not be sent. Resend the student invitation from Administration.');
+      }
+    }
+    return this.normalizeApplication(result.application);
   }
 
   async publicCycle(slug: string) {

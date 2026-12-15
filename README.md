@@ -58,6 +58,7 @@ Admission cycles and applications are stored in Postgres and isolated by institu
 - `GET /api/v1/students/:studentNumber` — returns a saved student profile; Class Tutors are limited to their assigned programmes.
 
 - `POST /api/v1/students` — creates a student with required name, unique institutional email, configured programme, and academic level. Requires create permission.
+- Manual student creation also provisions a single-use, seven-day student account setup invitation and emails the student their ID, portal link, and instructions for setting and later resetting their password. Failed email delivery rolls back the new record.
 - `PATCH /api/v1/students/:studentNumber` — updates validated profile fields. Requires create permission.
 - `DELETE /api/v1/students/:studentNumber` and `DELETE /api/v1/students` — remove one record or up to 100 selected records within the signed-in institution. Bulk deletion is transactional.
 
@@ -144,6 +145,6 @@ Grading schemes, approval policies, marks, and approvals are stored in Postgres.
 
 ### Student self-service accounts
 
-- Accepting an application provisions the institution-scoped Student user and student record in the same transaction. The verified applicant password hash is reused so accepted applicants can activate portal access without a separate invitation.
-- POST /api/v1/admissions/public/applicants/student-session exchanges a verified applicant session for a normal Student session only when that applicant has an accepted application. Legacy accepted applicants receive missing Student account records on first activation.
+- Accepting an application provisions the institution-scoped student record transactionally. When linked to a verified applicant account, it also provisions the Student user with the applicant's password hash. Accountless legacy applications receive a time-limited password setup invitation; the Student user is created when the student accepts it.
+- POST /api/v1/admissions/public/applicants/student-session exchanges a verified applicant session for a normal Student session only when that applicant has an accepted application. Legacy accepted applicants with verified applicant accounts receive any missing Student user and record on first activation.
 - Student credentials use the standard /api/v1/auth/login, refresh, logout, and password reset endpoints. Protected Student services enforce the institution and student identity from the authenticated account.

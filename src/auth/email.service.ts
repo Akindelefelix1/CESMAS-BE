@@ -109,6 +109,22 @@ export class EmailService {
     if (!response.ok) { this.logger.error(`Zoho Mail API returned HTTP ${response.status} while sending an institution invitation`); throw new ServiceUnavailableException('The invitation email could not be sent. Check the Zoho Mail API settings.'); }
   }
 
+  async sendStudentWelcome(email: string, institutionName: string, studentName: string, studentNumber: string, programme: string, token: string): Promise<void> {
+    const apiUrl = this.config.get<string>('ZOHO_MAIL_API_URL')?.trim();
+    const from = this.config.get<string>('ZOHO_MAIL_FROM')?.trim();
+    const fromName = this.config.get<string>('ZOHO_MAIL_FROM_NAME')?.trim();
+    if (!apiUrl || !from || !fromName) throw new ServiceUnavailableException('Student account email is not configured. Contact the system administrator.');
+    const origins = this.config.get<string[]>('frontendOrigins') ?? ['https://cesmas.onrender.com'];
+    const setupUrl = new URL('/student/activate', origins[0] ?? 'https://cesmas.onrender.com');
+    setupUrl.searchParams.set('token', token);
+    const safe = (value: string) => this.escapeHtml(value);
+    const payload = { fromAddress: from, toAddress: email, subject: `Your student portal account · ${institutionName.replace(/[\r\n]/g, ' ')}`,
+      content: `<p>Hello ${safe(studentName)},</p><p>Your student account for <strong>${safe(institutionName)}</strong> has been created.</p><p><strong>Student ID:</strong> ${safe(studentNumber)}<br/><strong>Programme:</strong> ${safe(programme)}</p><p><a href="${setupUrl.toString()}">Set your password and access your student portal</a>. This secure setup link expires in ${institutionInvitationLifetimeDays} days.</p><p>After setup, sign in at <a href="${new URL('/student/login', origins[0] ?? 'https://cesmas.onrender.com').toString()}">the CESMAS student login</a>. You can change your password any time using “Forgot password”.</p><p>If you were not expecting this account, contact your institution.</p><p>Regards,<br/><strong>${safe(fromName)}</strong></p>`, mailFormat: 'html', askReceipt: 'no' };
+    let response = await this.send(apiUrl, await this.getAccessToken(), payload);
+    if (response.status === 401 && this.hasRefreshConfig()) response = await this.send(apiUrl, await this.refreshAccessToken(), payload);
+    if (!response.ok) { this.logger.error(`Zoho Mail API returned HTTP ${response.status} while sending a student account email`); throw new ServiceUnavailableException('The student account email could not be sent. Check the Zoho Mail API settings.'); }
+  }
+
   async sendLoginAlert(email: string, administratorName: string, institutionName: string, unsubscribeToken: string): Promise<void> {
     const apiUrl = this.config.get<string>('ZOHO_MAIL_API_URL')?.trim();
     const from = this.config.get<string>('ZOHO_MAIL_FROM')?.trim();
