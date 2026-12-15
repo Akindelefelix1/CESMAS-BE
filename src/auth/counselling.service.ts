@@ -151,6 +151,12 @@ export class CounsellingService {
     return time > localTime;
   }
 
+  private async lockCounsellorDay(tx: Prisma.TransactionClient, key: string) {
+    // Return a scalar from the raw query. Prisma cannot reliably deserialize
+    // PostgreSQL's `void` result from pg_advisory_xact_lock directly.
+    await tx.$queryRaw`WITH counselling_day_lock AS MATERIALIZED (SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))) SELECT 1 AS locked FROM counselling_day_lock`;
+  }
+
   async createRequest(userId: string, input: Record<string, unknown>) {
     const actor = await this.actor(userId);
     if (!await this.permission(actor, 'create')) throw new ForbiddenException('Your role does not have permission to request counselling.');
@@ -174,7 +180,7 @@ export class CounsellingService {
     if (!matchingSlot) throw new BadRequestException('That day and time are not in the selected counselling option’s booking schedule. Choose an available slot.');
     const record = await this.prisma.$transaction(async (tx) => {
       const lockKey = `${actor.institutionId}:${category.counsellor.toLocaleLowerCase('en')}:${preferredDate}`;
-      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
+      await this.lockCounsellorDay(tx, lockKey);
       await tx.$queryRaw`SELECT id FROM counselling_categories WHERE id = ${categoryId}::uuid AND institution_id = ${actor.institutionId}::uuid FOR SHARE`;
       const currentCategory = await tx.counsellingCategory.findFirst({ where: { id: categoryId, institutionId: actor.institutionId, active: true }, select: { counsellor: true, availability: true } });
       if (!currentCategory || currentCategory.counsellor !== category.counsellor) throw new ConflictException('That counselling option changed. Refresh and choose an available option.');
@@ -210,7 +216,7 @@ export class CounsellingService {
       const targetCounsellor = assignedTo ?? existing.assignedTo;
       if (assignedTo !== undefined && ['REQUESTED', 'ASSIGNED', 'CONFIRMED'].includes(finalStatus)) {
         const lockKey = `${actor.institutionId}:${targetCounsellor.toLocaleLowerCase('en')}:${existing.preferredDate.toISOString().slice(0, 10)}`;
-        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
+        await this.lockCounsellorDay(tx, lockKey);
         const existingBookings = await tx.counsellingRequest.findMany({ where: { id: { not: id }, institutionId: actor.institutionId, assignedTo: { equals: targetCounsellor, mode: 'insensitive' }, preferredDate: existing.preferredDate, status: { in: ['REQUESTED', 'ASSIGNED', 'CONFIRMED'] } }, select: { preferredTime: true, preferredEndTime: true } });
         const overlaps = existingBookings.some((booking) => booking.preferredTime < existing.preferredEndTime && existing.preferredTime < booking.preferredEndTime);
         if (overlaps) throw new ConflictException('That counsellor already has a booking during this time. Choose another counsellor or time.');

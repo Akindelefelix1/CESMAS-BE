@@ -83,6 +83,30 @@ export class DefermentsService {
     const student = isStudent ? await this.studentForActor(actor) : null;
     const currentSession = await this.currentSession(actor.institutionId);
     const sessions = this.sessionsFrom(currentSession);
+    const [courseOptions, examinationOptions] = student ? await Promise.all([
+      this.prisma.courseRegistration.findMany({
+        where: { institutionId: actor.institutionId, studentId: student.id, status: 'APPROVED', offering: { institutionId: actor.institutionId, academicSession: { in: sessions } } },
+        select: { offering: { select: { id: true, code: true, title: true, academicSession: true, semester: true } } },
+        orderBy: [{ offering: { academicSession: 'asc' } }, { offering: { semester: 'asc' } }, { offering: { code: 'asc' } }],
+      }),
+      this.prisma.calendarEvent.findMany({
+        where: { institutionId: actor.institutionId, status: 'Published', academicSession: { in: sessions } },
+        select: { id: true, title: true, category: true, scopeType: true, scopeName: true, cohort: true, academicSession: true, courseCode: true },
+        orderBy: [{ academicSession: 'asc' }, { startDate: 'asc' }, { startTime: 'asc' }],
+      }),
+    ]) : [[], []];
+    const registeredSessions = new Set(courseOptions.map(({ offering }) => offering.academicSession));
+    const exams = examinationOptions.filter((event) => {
+      const exam = event.category.toLowerCase().includes('examination') || event.title.toLowerCase().includes('exam');
+      if (!exam) return false;
+      if (event.courseCode && !courseOptions.some(({ offering }) => offering.academicSession === event.academicSession && offering.code.toLowerCase() === event.courseCode?.toLowerCase())) return false;
+      const cohort = `${student?.programme} · ${student?.level ?? 'Professional programme'}`;
+      if (event.scopeType === 'Institution-wide') return true;
+      if (event.scopeType === 'Programme') return event.scopeName === student?.programme;
+      if (event.scopeType === 'Academic session') return event.academicSession === student?.entrySession || registeredSessions.has(event.academicSession);
+      if (event.scopeType === 'Cohort' || event.scopeType === 'Student group') return event.scopeName === cohort || event.cohort === cohort;
+      return false;
+    });
     const search = (typeof query.search === 'string' ? query.search : '').trim().slice(0, 200);
     const where: Prisma.StudentDefermentRequestWhereInput = {
       institutionId: actor.institutionId,
@@ -110,6 +134,8 @@ export class DefermentsService {
       requests: rows.map((row) => this.serialize(row)), total, page, pageSize, totalPages: Math.ceil(total / pageSize),
       summary: { total: await this.prisma.studentDefermentRequest.count({ where: baseWhere }), pending, approved },
       student: student ? { id: student.studentNumber, name: student.name, programme: student.programme, level: student.level, status: student.status, entrySession: student.entrySession, canRequestAdmission } : null,
+      deferableCourses: courseOptions.map(({ offering }) => ({ id: offering.id, label: `${offering.code} · ${offering.title}`, academicSession: offering.academicSession, semester: offering.semester })),
+      deferableExaminations: exams.map((event) => ({ id: event.id, label: `${event.courseCode ? `${event.courseCode} · ` : ''}${event.title}`, academicSession: event.academicSession })),
       currentSession, sessions,
       permissions: { canCreate: Boolean(canCreate), canReview: Boolean(canReview) },
     };
@@ -126,11 +152,27 @@ export class DefermentsService {
     const current = await this.currentSession(actor.institutionId);
     const sessions = this.sessionsFrom(current);
     if (!sessions.includes(requestedSession)) throw new BadRequestException('Choose an available academic session.');
-    const course = typeof input.course === 'string' ? input.course.trim() : '';
+    let course = typeof input.course === 'string' ? input.course.trim() : '';
     const requiresCourse = type === 'Course' || type === 'Examination';
     if (requiresCourse && course.length < 2) throw new BadRequestException('Enter the course or examination you want to defer.');
     if (!requiresCourse && course) throw new BadRequestException('Course or examination details only apply to course and examination deferments.');
     if (course.length > 160) throw new BadRequestException('Course or examination must be 160 characters or fewer.');
+    if (requiresCourse) {
+      if (type === 'Course') {
+        const registration = await this.prisma.courseRegistration.findFirst({ where: { institutionId: actor.institutionId, studentId: student.id, status: 'APPROVED', offeringId: course, offering: { institutionId: actor.institutionId, academicSession: requestedSession } }, select: { offering: { select: { code: true, title: true } } } });
+        if (!registration) throw new BadRequestException('Choose a course you are approved to take in the requested academic session.');
+        course = `${registration.offering.code} · ${registration.offering.title}`;
+      } else {
+        const event = await this.prisma.calendarEvent.findFirst({ where: { id: course, institutionId: actor.institutionId, status: 'Published', academicSession: requestedSession }, select: { id: true, title: true, category: true, scopeType: true, scopeName: true, cohort: true, academicSession: true, courseCode: true } });
+        const isExam = event && (event.category.toLowerCase().includes('examination') || event.title.toLowerCase().includes('exam'));
+        const cohort = `${student.programme} · ${student.level ?? 'Professional programme'}`;
+        const hasSessionAccess = event && (event.academicSession === student.entrySession || await this.prisma.courseRegistration.count({ where: { institutionId: actor.institutionId, studentId: student.id, status: 'APPROVED', offering: { academicSession: event.academicSession } } }) > 0);
+        const hasCourseRegistration = event?.courseCode ? await this.prisma.courseRegistration.count({ where: { institutionId: actor.institutionId, studentId: student.id, status: 'APPROVED', offering: { academicSession: requestedSession, code: { equals: event.courseCode, mode: 'insensitive' } } } }) > 0 : true;
+        const matchesStudent = event && hasCourseRegistration && (event.scopeType === 'Institution-wide' || (event.scopeType === 'Academic session' && hasSessionAccess) || (event.scopeType === 'Programme' && event.scopeName === student.programme) || ((event.scopeType === 'Cohort' || event.scopeType === 'Student group') && (event.scopeName === cohort || event.cohort === cohort)));
+        if (!isExam || !matchesStudent) throw new BadRequestException('Choose a published examination available to your student cohort in the requested academic session.');
+        course = `${event.courseCode ? `${event.courseCode} · ` : ''}${event.title}`;
+      }
+    }
     const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
     if (reason.length < 10 || reason.length > 4000) throw new BadRequestException('Reason must contain 10 to 4,000 characters.');
     if (type === 'Admission') {
