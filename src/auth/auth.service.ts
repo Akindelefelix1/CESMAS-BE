@@ -10,6 +10,7 @@ import type { UpdateProfileDto } from './update-profile.dto';
 import { isDisposableEmail } from './disposable-email';
 import { EmailService, institutionInvitationLifetimeMs } from './email.service';
 import { effectivePermissions, institutionRoles, systemModules, type PermissionFlags } from './role-permissions';
+import { PasswordResetService } from './password-reset.service';
 
 const nonStaffRoles = ['Student', 'Applicant', 'Parent / Sponsor', 'Alumnus'];
 
@@ -22,6 +23,7 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
     private readonly jwt: JwtService,
     private readonly config: ConfigService,
     private readonly email: EmailService,
+    private readonly passwordReset: PasswordResetService,
   ) {}
 
   onModuleInit() {
@@ -82,6 +84,26 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
     } }).catch((error: unknown) => this.logger.error(`Could not persist sign-in audit event: ${error instanceof Error ? error.message : 'unknown database error'}`));
     if (user.loginEmailAlerts) void this.sendLoginAlert(user.id, user.email, user.name, user.institution.name);
     return session;
+  }
+
+  async requestPasswordReset(input: Record<string, unknown>) {
+    const email = typeof input?.email === 'string' ? input.email.trim().toLowerCase() : '';
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BadRequestException('Enter a valid email address.');
+    const users = await this.prisma.user.findMany({ where: { email, active: true }, select: { id: true }, take: 2 });
+    if (users[0]) await this.passwordReset.request(email, 'institution', users[0].id, 'institution');
+    return { message: 'If an active account matches that email, a password reset code has been sent.' };
+  }
+
+  async resetPassword(input: Record<string, unknown>) {
+    const email = typeof input?.email === 'string' ? input.email.trim().toLowerCase() : '';
+    const code = typeof input?.code === 'string' ? input.code.trim() : '';
+    const password = typeof input?.password === 'string' ? input.password : '';
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !/^\d{6}$/.test(code)) throw new BadRequestException('Enter a valid email address and six-digit reset code.');
+    if (password.length < 8 || password.length > 1024) throw new BadRequestException('Password must contain at least 8 characters and no more than 1024.');
+    await this.passwordReset.validate(email, 'institution', code);
+    const passwordHash = await argon2.hash(password);
+    await this.passwordReset.reset(email, 'institution', code, passwordHash);
+    return { success: true };
   }
 
   async getProfile(userId: string) {

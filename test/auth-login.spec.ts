@@ -6,6 +6,7 @@ import { createHmac } from 'node:crypto';
 import { AuthService } from '../src/auth/auth.service';
 import { EmailService } from '../src/auth/email.service';
 import { PrismaService } from '../src/database/prisma.service';
+import { PasswordResetService } from '../src/auth/password-reset.service';
 
 describe('institution administrator login', () => {
   const secret = 'login-tests-refresh-secret-at-least-32-characters';
@@ -49,6 +50,7 @@ describe('institution administrator login', () => {
       jwt as unknown as JwtService,
       config as unknown as ConfigService,
       email as unknown as EmailService,
+      {} as PasswordResetService,
     );
   });
 

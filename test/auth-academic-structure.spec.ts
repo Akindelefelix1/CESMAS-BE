@@ -4,6 +4,7 @@ import { JwtService } from '@nestjs/jwt';
 import { AuthService } from '../src/auth/auth.service';
 import { EmailService } from '../src/auth/email.service';
 import { PrismaService } from '../src/database/prisma.service';
+import { PasswordResetService } from '../src/auth/password-reset.service';
 
 describe('institution academic structure', () => {
   const institutionId = 'institution-one';
@@ -26,6 +27,7 @@ describe('institution academic structure', () => {
     {} as JwtService,
     {} as ConfigService,
     {} as EmailService,
+    {} as PasswordResetService,
   );
 
   beforeEach(() => jest.clearAllMocks());

@@ -37,6 +37,7 @@ Apply new schema changes before deploying the API with `npm run prisma:migrate:d
 - `POST /api/v1/admissions/public/applicants/register` — creates a pending applicant account with an Argon2 password hash and sends an email verification code.
 - `POST /api/v1/admissions/public/applicants/verify` — verifies the six-digit code, creates the account, links earlier applications with the verified email, and returns an applicant session.
 - `POST /api/v1/admissions/public/applicants/login` and `/refresh` — issue and rotate applicant sessions. Applicant tokens use a separate guard and refresh hash from institution users.
+- `POST /api/v1/admissions/public/applicants/password/forgot` and `/password/reset` — send a short-lived reset code and update the applicant/student sign-in password; successful resets revoke existing refresh sessions.
 - `POST /api/v1/admissions/public/applicants/resend-verification` — resends a time-limited code subject to resend and attempt limits.
 - `POST /api/v1/admissions/public/cycles/:slug/applications` — requires a verified applicant session, validates and links the application to that account. Duplicate email submissions to the same cycle are rejected.
 - `GET /api/v1/admissions/public/applicants/applications` — lists only applications linked to the signed-in applicant account.
@@ -121,6 +122,7 @@ Course offerings and student selections are persisted in Postgres. Course offeri
 - `POST /api/v1/auth/institutions/verify-email` — verify the administrator's code and activate the institution and account.
 - `POST /api/v1/auth/institutions/resend-verification` — resend codes subject to cooldown and attempt limits.
 - `POST /api/v1/auth/login` — authenticate an active account.
+- `POST /api/v1/auth/password/forgot` and `/password/reset` — send a short-lived reset code and update an institution account password; successful resets revoke existing refresh sessions.
 - `/api/docs` — interactive OpenAPI documentation.
 
 Onboarding rejects disposable addresses in both the institution contact and administrator email fields. The administrator's verification code is stored as a keyed hash, expires after 15 minutes, and is protected by attempt and resend limits. DTO validation rejects unknown properties, CORS is restricted to configured origins, and Helmet sets standard security headers. Authorization, broader API rate limiting, observability, and backup policies still need production configuration before handling institutional data.

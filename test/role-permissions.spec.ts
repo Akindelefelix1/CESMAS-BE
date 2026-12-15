@@ -6,6 +6,7 @@ import { EmailService } from '../src/auth/email.service';
 import { defaultPermissions, systemModules } from '../src/auth/role-permissions';
 import { PrismaService } from '../src/database/prisma.service';
 import { JwtAuthGuard } from '../src/auth/jwt-auth.guard';
+import { PasswordResetService } from '../src/auth/password-reset.service';
 
 describe('institution role permissions', () => {
   const prisma = {
@@ -18,7 +19,7 @@ describe('institution role permissions', () => {
     $transaction: jest.fn(),
   };
   const email = { sendInstitutionInvitation: jest.fn().mockResolvedValue(undefined) };
-  const auth = new AuthService(prisma as unknown as PrismaService, {} as JwtService, {} as ConfigService, email as unknown as EmailService);
+  const auth = new AuthService(prisma as unknown as PrismaService, {} as JwtService, {} as ConfigService, email as unknown as EmailService, {} as PasswordResetService);
   beforeEach(() => { jest.clearAllMocks(); prisma.institutionRolePermission.findMany.mockResolvedValue([]); prisma.institutionRolePermission.findUnique.mockResolvedValue(null); prisma.institutionCustomRole.findMany.mockResolvedValue([]); prisma.institutionSystemRoleDefinition.findMany.mockResolvedValue([]); prisma.institutionSystemRoleDefinition.findUnique.mockResolvedValue(null); prisma.$transaction.mockImplementation((callback) => callback(prisma)); });
 
   it('returns persisted permissions for the active account role', async () => {

@@ -663,6 +663,22 @@ model User {
   @@map("users")
 }
 
+model PasswordResetChallenge {
+  id        String   @id @default(uuid()) @db.Uuid
+  email     String
+  accountType String @map("account_type")
+  accountId String   @map("account_id") @db.Uuid
+  codeHash  String   @map("code_hash")
+  expiresAt DateTime @map("expires_at")
+  attempts  Int      @default(0)
+  lastSentAt DateTime @default(now()) @map("last_sent_at")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@unique([email, accountType])
+  @@index([expiresAt])
+  @@map("password_reset_challenges")
+}
+
 model OfficeHourSlot {
   id            String               @id @default(uuid()) @db.Uuid
   institutionId String               @map("institution_id") @db.Uuid

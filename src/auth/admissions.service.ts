@@ -7,6 +7,7 @@ import { PrismaService } from '../database/prisma.service';
 import { Prisma } from '@prisma/client';
 import { EmailService } from './email.service';
 import { defaultPermissions } from './role-permissions';
+import { PasswordResetService } from './password-reset.service';
 
 const applicationStatuses = ['PAYMENT_REQUIRED', 'UNDER_REVIEW', 'OFFER_ISSUED', 'ACCEPTED', 'DOCUMENTS_NEEDED', 'DECLINED'];
 const studyModes = ['On-site', 'Virtual'];
@@ -14,7 +15,7 @@ const studyModes = ['On-site', 'Virtual'];
 @Injectable()
 export class AdmissionsService {
   private readonly logger = new Logger(AdmissionsService.name);
-  constructor(private readonly prisma: PrismaService, private readonly config: ConfigService, private readonly jwt: JwtService, private readonly email: EmailService) {}
+  constructor(private readonly prisma: PrismaService, private readonly config: ConfigService, private readonly jwt: JwtService, private readonly email: EmailService, private readonly passwordReset: PasswordResetService) {}
 
   async registerApplicant(input: Record<string, unknown>) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new BadRequestException('Provide valid applicant account details.');
@@ -102,6 +103,26 @@ export class AdmissionsService {
     const account = await this.prisma.applicantAccount.findUnique({ where: { email } });
     if (!account || !password || !await argon2.verify(account.passwordHash, password)) throw new UnauthorizedException('Email or password is incorrect.');
     return this.issueApplicantSession(account);
+  }
+
+  async requestApplicantPasswordReset(input: Record<string, unknown>) {
+    const email = typeof input?.email === 'string' ? input.email.trim().toLowerCase() : '';
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BadRequestException('Enter a valid email address.');
+    const account = await this.prisma.applicantAccount.findUnique({ where: { email }, select: { id: true } });
+    if (account) await this.passwordReset.request(email, 'applicant', account.id, 'student and applicant');
+    return { message: 'If an account matches that email, a password reset code has been sent.' };
+  }
+
+  async resetApplicantPassword(input: Record<string, unknown>) {
+    const email = typeof input?.email === 'string' ? input.email.trim().toLowerCase() : '';
+    const code = typeof input?.code === 'string' ? input.code.trim() : '';
+    const password = typeof input?.password === 'string' ? input.password : '';
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !/^\d{6}$/.test(code)) throw new BadRequestException('Enter a valid email address and six-digit reset code.');
+    if (password.length < 8 || password.length > 1024) throw new BadRequestException('Password must contain at least 8 characters and no more than 1024.');
+    await this.passwordReset.validate(email, 'applicant', code);
+    const passwordHash = await argon2.hash(password);
+    await this.passwordReset.reset(email, 'applicant', code, passwordHash);
+    return { success: true };
   }
 
   async refreshApplicant(input: Record<string, unknown>) {

@@ -15,6 +15,8 @@ export class AuthController {
   constructor(private readonly auth: AuthService) {}
 
   @Post('login') login(@Body() dto: LoginDto, @Req() request: Request) { return this.auth.login(dto.email, dto.password, dto.rememberMe === true, { ipAddress: request.ip, userAgent: request.header('user-agent'), requestId: request.header('x-request-id') }); }
+  @Post('password/forgot') requestPasswordReset(@Body() body: Record<string, unknown>) { return this.auth.requestPasswordReset(body); }
+  @Post('password/reset') resetPassword(@Body() body: Record<string, unknown>) { return this.auth.resetPassword(body); }
   @Post('login-alerts/unsubscribe') unsubscribeLoginAlerts(@Body() dto: UnsubscribeLoginAlertsDto) { return this.auth.unsubscribeLoginAlerts(dto.token); }
   @Post('invitations/accept') acceptInstitutionInvitation(@Body() body: { token?: unknown; name?: unknown; password?: unknown }) { return this.auth.acceptInstitutionInvitation(body); }
   @Post('institutions') onboard(@Body() dto: OnboardInstitutionDto) { return this.auth.onboardInstitution(dto); }

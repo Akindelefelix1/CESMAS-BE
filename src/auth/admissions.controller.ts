@@ -25,6 +25,8 @@ export class AdmissionsController {
   @Post('public/applicants/verify') verifyApplicant(@Body() body: Record<string, unknown>) { return this.admissions.verifyApplicant(body); }
   @Post('public/applicants/resend-verification') resendApplicantVerification(@Body() body: Record<string, unknown>) { return this.admissions.resendApplicantVerification(body); }
   @Post('public/applicants/login') loginApplicant(@Body() body: Record<string, unknown>) { return this.admissions.loginApplicant(body); }
+  @Post('public/applicants/password/forgot') requestApplicantPasswordReset(@Body() body: Record<string, unknown>) { return this.admissions.requestApplicantPasswordReset(body); }
+  @Post('public/applicants/password/reset') resetApplicantPassword(@Body() body: Record<string, unknown>) { return this.admissions.resetApplicantPassword(body); }
   @Post('public/applicants/refresh') refreshApplicant(@Body() body: Record<string, unknown>) { return this.admissions.refreshApplicant(body); }
   @UseGuards(ApplicantAuthGuard) @Post('public/applicants/logout') logoutApplicant(@Req() request: ApplicantRequest) { return this.admissions.logoutApplicant(request.applicant.sub); }
   @UseGuards(ApplicantAuthGuard) @Get('public/applicants/me') applicantProfile(@Req() request: ApplicantRequest) { return this.admissions.applicantProfile(request.applicant.sub); }

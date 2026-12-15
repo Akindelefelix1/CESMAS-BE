@@ -6,6 +6,7 @@ import { AuthService } from '../src/auth/auth.service';
 import { EmailService } from '../src/auth/email.service';
 import { OnboardInstitutionDto } from '../src/auth/onboard.dto';
 import { PrismaService } from '../src/database/prisma.service';
+import { PasswordResetService } from '../src/auth/password-reset.service';
 
 describe('institution onboarding email validation', () => {
   const prisma = { institution: { findUnique: jest.fn() } };
@@ -19,6 +20,7 @@ describe('institution onboarding email validation', () => {
         { provide: JwtService, useValue: {} },
         { provide: ConfigService, useValue: {} },
         { provide: EmailService, useValue: {} },
+        { provide: PasswordResetService, useValue: {} },
       ],
     }).compile();
     auth = moduleRef.get(AuthService);

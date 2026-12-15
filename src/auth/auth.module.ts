@@ -36,11 +36,12 @@ import { OfficeHoursService } from './office-hours.service';
 import { ResearchController } from './research.controller';
 import { ResearchService } from './research.service';
 import { AuditLogInterceptor } from './audit-log.interceptor';
+import { PasswordResetService } from './password-reset.service';
 
 @Module({
   imports: [JwtModule.registerAsync({ global: true, inject: [ConfigService], useFactory: (config: ConfigService) => ({ secret: config.getOrThrow<string>('JWT_ACCESS_SECRET'), signOptions: { expiresIn: '15m' } }) })],
   controllers: [AuthController, AdmissionsController, StudentsController, RegistrationController, GradingController, AnnouncementsController, CalendarController, FinanceController, DefermentsController, CounsellingController, LibraryController, ReportsController, AttendanceController, OfficeHoursController, ResearchController],
-  providers: [AuthService, JwtAuthGuard, ApplicantAuthGuard, EmailService, AdmissionsService, StudentsService, RegistrationService, GradingService, AnnouncementsService, CalendarService, FinanceService, DefermentsService, CounsellingService, LibraryService, ReportsService, AttendanceService, OfficeHoursService, ResearchService, { provide: APP_INTERCEPTOR, useClass: AuditLogInterceptor }],
+  providers: [AuthService, JwtAuthGuard, ApplicantAuthGuard, EmailService, PasswordResetService, AdmissionsService, StudentsService, RegistrationService, GradingService, AnnouncementsService, CalendarService, FinanceService, DefermentsService, CounsellingService, LibraryService, ReportsService, AttendanceService, OfficeHoursService, ResearchService, { provide: APP_INTERCEPTOR, useClass: AuditLogInterceptor }],
   exports: [AuthService],
 })
 export class AuthModule {}

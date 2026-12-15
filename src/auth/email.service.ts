@@ -68,6 +68,19 @@ export class EmailService {
     }
   }
 
+  async sendPasswordResetCode(email: string, accountLabel: string, code: string): Promise<void> {
+    const apiUrl = this.config.get<string>('ZOHO_MAIL_API_URL')?.trim();
+    const from = this.config.get<string>('ZOHO_MAIL_FROM')?.trim();
+    const fromName = this.config.get<string>('ZOHO_MAIL_FROM_NAME')?.trim();
+    if (!apiUrl || !from || !fromName) throw new ServiceUnavailableException('Password reset email is not configured. Contact the system administrator.');
+    const safeLabel = this.escapeHtml(accountLabel);
+    const safeFromName = this.escapeHtml(fromName);
+    const payload = { fromAddress: from, toAddress: email, subject: 'Reset your CESMAS password', content: `<p>A password reset was requested for your ${safeLabel} account.</p><p>Enter this code in CESMAS to choose a new password:</p><p style="font-size:26px;font-weight:bold;letter-spacing:6px">${code}</p><p>This code expires in 15 minutes and can be used once. If you did not request this, ignore this email; your password will not change.</p><p>Regards,<br><strong>${safeFromName}</strong></p>`, mailFormat: 'html', askReceipt: 'no' };
+    let response = await this.send(apiUrl, await this.getAccessToken(), payload);
+    if (response.status === 401 && this.hasRefreshConfig()) response = await this.send(apiUrl, await this.refreshAccessToken(), payload);
+    if (!response.ok) { this.logger.error(`Zoho Mail API returned HTTP ${response.status} while sending a password reset code`); throw new ServiceUnavailableException('The password reset email could not be sent. Check the Zoho Mail API settings.'); }
+  }
+
   async sendStudentDeletionConfirmationCode(email: string, institutionName: string, requesterName: string, studentNumbers: string[], code: string): Promise<void> {
     const apiUrl = this.config.get<string>('ZOHO_MAIL_API_URL')?.trim();
     const from = this.config.get<string>('ZOHO_MAIL_FROM')?.trim();

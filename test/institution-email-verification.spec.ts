@@ -6,6 +6,7 @@ import { createHmac } from 'node:crypto';
 import { AuthService } from '../src/auth/auth.service';
 import { EmailService } from '../src/auth/email.service';
 import { PrismaService } from '../src/database/prisma.service';
+import { PasswordResetService } from '../src/auth/password-reset.service';
 
 const secret = 'email-verification-test-secret-at-least-32-chars';
 const hashCode = (code: string) => createHmac('sha256', secret).update(`institution-email-verification:${code}`).digest('hex');
@@ -48,6 +49,7 @@ describe('institution email verification', () => {
         { provide: JwtService, useValue: jwt },
         { provide: ConfigService, useValue: { getOrThrow: () => secret } },
         { provide: EmailService, useValue: email },
+        { provide: PasswordResetService, useValue: {} },
       ],
     }).compile();
     auth = moduleRef.get(AuthService);
