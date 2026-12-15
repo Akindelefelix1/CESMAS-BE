@@ -1,14 +1,53 @@
-import { BadRequestException, ForbiddenException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service';
 import { defaultPermissions } from './role-permissions';
+import { EmailService } from './email.service';
 
 type Actor = { id: string; institutionId: string; email: string; name: string; role: string };
-type SessionInput = { offeringId?: unknown; classDate?: unknown; startTime?: unknown; endTime?: unknown; location?: unknown; studyMode?: unknown; geofence?: unknown };
+type SessionInput = { offeringId?: unknown; classDate?: unknown; startTime?: unknown; endTime?: unknown; location?: unknown; studyMode?: unknown; geofence?: unknown; emailNotifications?: unknown };
 const weekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
 @Injectable()
 export class AttendanceService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService, private readonly email: EmailService) {}
+
+  private async notifyClassStudents(tx: Prisma.TransactionClient, input: { actor: Actor; offering: { code: string; title: string }; offeringId: string; date: Date; startTime: string; endTime: string; location: string; studyMode: string; emailNotifications: boolean }) {
+    const registrations = await tx.courseRegistration.findMany({ where: { institutionId: input.actor.institutionId, offeringId: input.offeringId, studyMode: input.studyMode, status: 'APPROVED' }, select: { student: { select: { email: true } } } });
+    const emails = [...new Set(registrations.map((row) => row.student.email.trim().toLowerCase()).filter(Boolean))];
+    if (!emails.length) return null;
+    const dateLabel = new Intl.DateTimeFormat('en-GB', { dateStyle: 'full', timeZone: 'UTC' }).format(input.date);
+    const subject = `Class schedule: ${input.offering.code} · ${input.offering.title}`.slice(0, 160);
+    const body = `Your class schedule is shown below for your approved course registration.\n\nCourse: ${input.offering.code} · ${input.offering.title}\nDate: ${dateLabel}\nTime: ${input.startTime}–${input.endTime} (institution local time)\nLocation: ${input.location}\nDelivery mode: ${input.studyMode}\n\nOpen Attendance in your student portal during class time and refresh your class list to check in when the register is open.`;
+    const deliveredAt = new Date();
+    const announcement = await tx.announcement.create({ data: {
+      institutionId: input.actor.institutionId, createdById: input.actor.id, createdByName: input.actor.name,
+      subject, body, audience: 'Students in class', channel: input.emailNotifications ? 'Email and in-app notification' : 'In-app notification', status: input.emailNotifications ? 'SENDING' : 'SENT', sentAt: input.emailNotifications ? null : deliveredAt,
+      recipients: { createMany: { data: emails.flatMap((email) => [
+        { email, channel: 'IN_APP', status: 'DELIVERED', deliveredAt },
+        ...(input.emailNotifications ? [{ email, channel: 'EMAIL', status: 'PENDING' }] : []),
+      ]) } },
+    } });
+    return input.emailNotifications ? { id: announcement.id, emails, subject, body } : null;
+  }
+
+  private async deliverClassNotificationEmails(notification: { id: string; emails: string[] }, institutionId: string, senderName: string, subject: string, body: string) {
+    const institution = await this.prisma.institution.findUnique({ where: { id: institutionId }, select: { name: true } });
+    for (let index = 0; index < notification.emails.length; index += 8) {
+      await Promise.all(notification.emails.slice(index, index + 8).map(async (recipient) => {
+        try {
+          await this.email.sendAnnouncement(recipient, institution?.name ?? senderName, subject, body);
+          await this.prisma.announcementRecipient.update({ where: { announcementId_email_channel: { announcementId: notification.id, email: recipient, channel: 'EMAIL' } }, data: { status: 'DELIVERED', deliveredAt: new Date(), failureReason: null } });
+        } catch {
+          await this.prisma.announcementRecipient.update({ where: { announcementId_email_channel: { announcementId: notification.id, email: recipient, channel: 'EMAIL' } }, data: { status: 'FAILED', failureReason: 'Email provider delivery failed.' } });
+        }
+      }));
+    }
+    const counts = await this.prisma.announcementRecipient.groupBy({ by: ['status'], where: { announcementId: notification.id, channel: 'EMAIL' }, _count: { _all: true } });
+    const delivered = counts.find((item) => item.status === 'DELIVERED')?._count._all ?? 0;
+    const failed = counts.find((item) => item.status === 'FAILED')?._count._all ?? 0;
+    await this.prisma.announcement.update({ where: { id: notification.id }, data: { status: failed ? delivered ? 'PARTIAL' : 'FAILED' : 'SENT', sentAt: new Date() } });
+  }
 
   private async actor(userId: string, action: 'view' | 'create' | 'approve' | 'export' = 'view'): Promise<Actor> {
     const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { id: true, institutionId: true, email: true, name: true, active: true, role: true } });
@@ -83,7 +122,7 @@ export class AttendanceService {
 
   private async scopedSessions(actor: Actor, studentId?: string) {
     const programmes = await this.tutorProgrammes(actor);
-    const studentRegistrations = studentId ? await this.prisma.courseRegistration.findMany({ where: { institutionId: actor.institutionId, studentId, status: 'APPROVED' }, select: { offeringId: true } }) : null;
+    const studentRegistrations = studentId ? await this.prisma.courseRegistration.findMany({ where: { institutionId: actor.institutionId, studentId, status: 'APPROVED' }, select: { offeringId: true, studyMode: true } }) : null;
     return this.prisma.attendanceSession.findMany({
       where: {
         institutionId: actor.institutionId,
@@ -114,7 +153,7 @@ export class AttendanceService {
     });
     const marks = roster;
     const mine = studentId ? marks.find((mark: any) => mark.studentRecordId === studentId && mark.status !== 'Not marked') ?? null : null;
-    return { id: session.id, courseId: session.offeringId, courseCode: session.offering.code, courseTitle: session.offering.title, programme: session.offering.programme, level: session.offering.level, lecturer: session.offering.lecturer, academicSession: session.offering.academicSession, semester: session.offering.semester, date: session.classDate.toISOString().slice(0, 10), day: weekdays[session.classDate.getUTCDay()], startTime: session.startTime, endTime: session.endTime, location: session.location, studyMode: session.studyMode, status: ({ SCHEDULED: 'Scheduled', OPEN: 'Open', CLOSED: 'Closed' } as Record<string, string>)[session.status] ?? session.status, geoFence: session.fenceLatitude === null ? null : { ...(studentId ? {} : { latitude: session.fenceLatitude, longitude: session.fenceLongitude }), radiusMeters: session.fenceRadius }, openedAt: session.openedAt?.toISOString() ?? null, closedAt: session.closedAt?.toISOString() ?? null, studentCount: studentId ? null : marks.length, present: marks.filter((item: any) => item.status === 'Present').length, late: marks.filter((item: any) => item.status === 'Late').length, absent: marks.filter((item: any) => item.status === 'Absent').length, myMark: mine, marks };
+    return { id: session.id, courseId: session.offeringId, courseCode: session.offering.code, courseTitle: session.offering.title, programme: session.offering.programme, level: session.offering.level, lecturer: session.offering.lecturer, academicSession: session.offering.academicSession, semester: session.offering.semester, date: session.classDate.toISOString().slice(0, 10), day: weekdays[session.classDate.getUTCDay()], startTime: session.startTime, endTime: session.endTime, location: session.location, studyMode: session.studyMode, emailNotifications: session.notifyByEmail ?? false, status: ({ SCHEDULED: 'Scheduled', OPEN: 'Open', CLOSED: 'Closed' } as Record<string, string>)[session.status] ?? session.status, geoFence: session.fenceLatitude === null ? null : { ...(studentId ? {} : { latitude: session.fenceLatitude, longitude: session.fenceLongitude }), radiusMeters: session.fenceRadius }, openedAt: session.openedAt?.toISOString() ?? null, closedAt: session.closedAt?.toISOString() ?? null, studentCount: studentId ? null : marks.length, present: marks.filter((item: any) => item.status === 'Present').length, late: marks.filter((item: any) => item.status === 'Late').length, absent: marks.filter((item: any) => item.status === 'Absent').length, myMark: mine, marks };
   }
 
   private reportRows(sessions: any[], studentId?: string) {
@@ -140,10 +179,10 @@ export class AttendanceService {
     const permitted = await this.actorPermissionFlags(actor);
     const sessionRows = await Promise.all(sessions.map(async (item) => {
       const eligible = await this.prisma.courseRegistration.findMany({ where: { institutionId: actor.institutionId, offeringId: item.offeringId, studyMode: item.studyMode, status: 'APPROVED' }, select: { student: { select: { id: true, studentNumber: true, name: true, programme: true, level: true } } } });
-      return { ...this.serialize(item, student?.id, eligible.map((registration) => registration.student)), canManage: permitted.canManage && await this.managerCanTouch(actor, item.offering, item.createdById) };
+      return { ...this.serialize(item, student?.id, eligible.map((registration) => registration.student)), canManage: permitted.canManage && await this.managerCanTouch(actor, item.offering, item.createdById), canCheckIn: Boolean(student && eligible.some((registration) => registration.student.id === student.id)) };
     }));
     const offerings = actor.role === 'Student' ? [] : await this.prisma.courseOffering.findMany({ where: { institutionId: actor.institutionId, ...(actor.role === 'Class Tutor' ? { programme: { in: (await this.tutorProgrammes(actor)) ?? [] } } : {}), ...(actor.role === 'Lecturer' ? { lecturer: { equals: actor.name, mode: 'insensitive' } } : {}), isOpen: true }, orderBy: [{ programme: 'asc' }, { code: 'asc' }] });
-    return { permissions: permitted, summary: this.counts(sessions), programmes: [...new Set(sessions.map((item) => item.offering.programme))].sort(), sessions: sessionRows, reports: this.reportRows(sessions, student?.id), offerings: offerings.map((item) => ({ id: item.id, code: item.code, title: item.title, programme: item.programme, level: item.level, academicSession: item.academicSession, semester: item.semester, lecturer: item.lecturer, studyModes: item.studyModes })), student: student ? { id: student.id, studentNumber: student.studentNumber, name: student.name, programme: student.programme, level: student.level } : null };
+    return { permissions: permitted, emailNotificationsAvailable: this.email.isConfigured(), summary: this.counts(sessions), programmes: [...new Set(sessions.map((item) => item.offering.programme))].sort(), sessions: sessionRows, reports: this.reportRows(sessions, student?.id), offerings: offerings.map((item) => ({ id: item.id, code: item.code, title: item.title, programme: item.programme, level: item.level, academicSession: item.academicSession, semester: item.semester, lecturer: item.lecturer, studyModes: item.studyModes })), student: student ? { id: student.id, studentNumber: student.studentNumber, name: student.name, programme: student.programme, level: student.level } : null };
   }
 
   private async actorPermissionFlags(actor: Actor) {
@@ -166,7 +205,10 @@ export class AttendanceService {
     const end = typeof input.endTime === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(input.endTime) ? input.endTime : '';
     const location = typeof input.location === 'string' ? input.location.trim() : '';
     const mode = typeof input.studyMode === 'string' ? input.studyMode : '';
-    if (!date || Number.isNaN(date.getTime()) || !start || !end || end <= start || !location || location.length > 240) throw new BadRequestException('Enter a valid date, time range and class location.');
+    if (input.emailNotifications !== undefined && typeof input.emailNotifications !== 'boolean') throw new BadRequestException('Choose whether email notifications should be sent for this class.');
+    const emailNotifications = input.emailNotifications === true;
+    if (emailNotifications && !this.email.isConfigured()) throw new BadRequestException('Email delivery is not configured. Ask your system administrator to configure email before enabling class emails.');
+    if (!date || Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== input.classDate || !start || !end || end <= start || !location || location.length > 240) throw new BadRequestException('Enter a valid date, time range and class location.');
     const institution = await this.prisma.institution.findUnique({ where: { id: actor.institutionId }, select: { timezone: true } });
     const timeZone = institution?.timezone ?? 'Africa/Lagos';
     if (this.time(date, end, timeZone) <= Date.now()) throw new BadRequestException('Class end time must be in the future.');
@@ -178,10 +220,64 @@ export class AttendanceService {
       if (mode !== 'On-site' || !Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lon) || lon < -180 || lon > 180 || !Number.isInteger(radius) || radius < 20 || radius > 5000) throw new BadRequestException('Use valid on-site coordinates and a geofence radius from 20 to 5,000 metres.');
       fenceData = { fenceLatitude: lat, fenceLongitude: lon, fenceRadius: radius };
     }
-    const overlap = await this.prisma.attendanceSession.findFirst({ where: { institutionId: actor.institutionId, offeringId: offering.id, classDate: date, startTime: { lt: end }, endTime: { gt: start } } });
-    if (overlap) throw new BadRequestException('This course already has an overlapping class session at that time.');
-    const session = await this.prisma.attendanceSession.create({ data: { institutionId: actor.institutionId, offeringId: offering.id, createdById: actor.id, classDate: date, startTime: start, endTime: end, location, studyMode: mode, status: 'SCHEDULED', ...fenceData }, include: { offering: true, marks: { include: { student: { select: { id: true, studentNumber: true, name: true, programme: true, level: true } } } } } });
-    return this.serialize(session);
+    const result = await this.prisma.$transaction(async (tx) => {
+      const lockKey = `${actor.institutionId}:${offering.id}:${date.toISOString().slice(0, 10)}`;
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
+      const overlap = await tx.attendanceSession.findFirst({ where: { institutionId: actor.institutionId, offeringId: offering.id, classDate: date, startTime: { lt: end }, endTime: { gt: start } } });
+      if (overlap) throw new BadRequestException('This course already has an overlapping class session at that time.');
+      const session = await tx.attendanceSession.create({ data: { institutionId: actor.institutionId, offeringId: offering.id, createdById: actor.id, classDate: date, startTime: start, endTime: end, location, studyMode: mode, notifyByEmail: emailNotifications, status: 'SCHEDULED', ...fenceData }, include: { offering: true, marks: { include: { student: { select: { id: true, studentNumber: true, name: true, programme: true, level: true } } } } } });
+      const notification = await this.notifyClassStudents(tx, { actor, offering, offeringId: offering.id, date, startTime: start, endTime: end, location, studyMode: mode, emailNotifications });
+      return { session, notification };
+    });
+    if (result.notification) await this.deliverClassNotificationEmails(result.notification, actor.institutionId, actor.name, result.notification.subject, result.notification.body);
+    return this.serialize(result.session);
+  }
+
+  async updateSession(userId: string, sessionId: string, input: SessionInput) {
+    const actor = await this.actor(userId, 'create');
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(sessionId)) throw new BadRequestException('Choose a valid attendance class.');
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new BadRequestException('Provide a valid class schedule.');
+    const current = await this.prisma.attendanceSession.findFirst({ where: { id: sessionId, institutionId: actor.institutionId }, include: { offering: true, institution: { select: { timezone: true } } } });
+    if (!current) throw new NotFoundException('Attendance session not found.');
+    if (!await this.managerCanTouch(actor, current.offering)) throw new ForbiddenException('You are not assigned to manage this class register.');
+    if (current.status !== 'SCHEDULED') throw new BadRequestException('Only a scheduled class can be edited. Open or completed registers cannot be changed.');
+    const dateValue = typeof input.classDate === 'string' ? input.classDate : '';
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(dateValue) ? new Date(`${dateValue}T00:00:00.000Z`) : null;
+    const start = typeof input.startTime === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(input.startTime) ? input.startTime : '';
+    const end = typeof input.endTime === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(input.endTime) ? input.endTime : '';
+    const location = typeof input.location === 'string' ? input.location.trim() : '';
+    const mode = typeof input.studyMode === 'string' ? input.studyMode : '';
+    if (input.emailNotifications !== undefined && typeof input.emailNotifications !== 'boolean') throw new BadRequestException('Choose whether email notifications should be sent for this class.');
+    const emailNotifications = input.emailNotifications === undefined ? current.notifyByEmail : input.emailNotifications;
+    if (emailNotifications && !this.email.isConfigured()) throw new BadRequestException('Email delivery is not configured. Ask your system administrator to configure email before enabling class emails.');
+    if (!date || Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== dateValue || !start || !end || end <= start || !location || location.length > 240) throw new BadRequestException('Enter a valid date, time range and class location.');
+    if (this.time(date, end, current.institution.timezone) <= Date.now()) throw new BadRequestException('Class end time must be in the future.');
+    if (!(current.offering.studyModes as string[]).includes(mode)) throw new BadRequestException('Choose a delivery mode available for this course.');
+    const fence = input.geofence && typeof input.geofence === 'object' ? input.geofence as Record<string, unknown> : null;
+    let fenceData: { fenceLatitude: number | null; fenceLongitude: number | null; fenceRadius: number | null } = { fenceLatitude: null, fenceLongitude: null, fenceRadius: null };
+    if (fence) {
+      const lat = Number(fence.latitude), lon = Number(fence.longitude), radius = Number(fence.radiusMeters);
+      if (mode !== 'On-site' || !Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lon) || lon < -180 || lon > 180 || !Number.isInteger(radius) || radius < 20 || radius > 5000) throw new BadRequestException('Use valid on-site coordinates and a geofence radius from 20 to 5,000 metres.');
+      fenceData = { fenceLatitude: lat, fenceLongitude: lon, fenceRadius: radius };
+    }
+    const result = await this.prisma.$transaction(async (tx) => {
+      const lockKey = `${actor.institutionId}:${current.offeringId}:${date.toISOString().slice(0, 10)}`;
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
+      const overlap = await tx.attendanceSession.findFirst({ where: { institutionId: actor.institutionId, offeringId: current.offeringId, classDate: date, id: { not: current.id }, startTime: { lt: end }, endTime: { gt: start } }, select: { id: true } });
+      if (overlap) throw new BadRequestException('This course already has an overlapping class session at that time.');
+      const marks = await tx.attendanceMark.count({ where: { sessionId: current.id } });
+      if (marks) throw new BadRequestException('This class already has attendance records and can no longer be edited.');
+      const updated = await tx.attendanceSession.updateMany({ where: { id: current.id, institutionId: actor.institutionId, status: 'SCHEDULED', updatedAt: current.updatedAt }, data: { classDate: date, startTime: start, endTime: end, location, studyMode: mode, notifyByEmail: emailNotifications, ...fenceData } });
+      if (updated.count !== 1) throw new ConflictException('This class changed while you were editing it. Refresh and try again.');
+      const session = await tx.attendanceSession.findFirstOrThrow({
+        where: { id: current.id },
+        include: { offering: true, marks: { include: { student: { select: { id: true, studentNumber: true, name: true, programme: true, level: true } } } } },
+      });
+      const notification = await this.notifyClassStudents(tx, { actor, offering: current.offering, offeringId: current.offeringId, date, startTime: start, endTime: end, location, studyMode: mode, emailNotifications });
+      return { session, notification };
+    });
+    if (result.notification) await this.deliverClassNotificationEmails(result.notification, actor.institutionId, actor.name, result.notification.subject, result.notification.body);
+    return this.serialize(result.session);
   }
 
   async updateSessionStatus(userId: string, sessionId: string, statusValue: unknown) {
@@ -196,7 +292,8 @@ export class AttendanceService {
     if (status === 'OPEN') {
       if (session.status !== 'SCHEDULED') throw new BadRequestException('Only a scheduled class can be opened.');
       if (now < this.time(session.classDate, session.startTime, session.institution.timezone) || now >= this.time(session.classDate, session.endTime, session.institution.timezone)) throw new BadRequestException('Attendance can only be opened during the scheduled class time.');
-      await this.prisma.attendanceSession.update({ where: { id: session.id }, data: { status, openedAt: new Date(), closedAt: null } });
+      const opened = await this.prisma.attendanceSession.updateMany({ where: { id: session.id, institutionId: actor.institutionId, status: 'SCHEDULED', updatedAt: session.updatedAt }, data: { status, openedAt: new Date(), closedAt: null } });
+      if (opened.count !== 1) throw new ConflictException('This class schedule changed while opening the register. Refresh and try again.');
     } else {
       if (session.status !== 'OPEN') throw new BadRequestException('Only an open register can be closed.');
       await this.prisma.$transaction(async (tx) => {
@@ -219,7 +316,11 @@ export class AttendanceService {
     const now = Date.now();
     if (now < this.time(session.classDate, session.startTime, session.institution.timezone) || now >= this.time(session.classDate, session.endTime, session.institution.timezone)) throw new BadRequestException('Self check-in is available only during class time.');
     const registration = await this.prisma.courseRegistration.findFirst({ where: { institutionId: actor.institutionId, studentId: student.id, offeringId: session.offeringId, status: 'APPROVED', studyMode: session.studyMode } });
-    if (!registration) throw new ForbiddenException('You do not have an approved registration for this course and delivery mode.');
+    if (!registration) {
+      const otherMode = await this.prisma.courseRegistration.findFirst({ where: { institutionId: actor.institutionId, studentId: student.id, offeringId: session.offeringId, status: 'APPROVED', studyMode: { not: session.studyMode } }, select: { studyMode: true } });
+      if (otherMode) throw new ForbiddenException(`Your approved registration is for ${otherMode.studyMode}, but this class is ${session.studyMode}. Review Course registration or contact your registrar.`);
+      throw new ForbiddenException('You need an approved registration for this course and delivery mode. Review Course registration or contact your registrar.');
+    }
     let coordinates: { latitude: number; longitude: number; accuracy: number; distance: number } | null = null;
     if (session.fenceLatitude !== null) {
       const lat = Number(input.latitude), lon = Number(input.longitude), accuracy = Number(input.accuracy);

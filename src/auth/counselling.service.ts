@@ -199,14 +199,25 @@ export class CounsellingService {
     if (adminNote !== undefined && adminNote.length > 1000) throw new BadRequestException('Staff note must be 1,000 characters or fewer.');
     if (!status && assignedTo === undefined && adminNote === undefined) throw new BadRequestException('Provide a status, counsellor assignment or staff note to update.');
     if (status === 'DECLINED' && (!adminNote || adminNote.length < 5)) throw new BadRequestException('Add a short explanation when declining a request.');
-    const existing = await this.prisma.counsellingRequest.findFirst({ where: { id, institutionId: actor.institutionId }, select: { status: true, updatedAt: true } });
+    const existing = await this.prisma.counsellingRequest.findFirst({ where: { id, institutionId: actor.institutionId }, select: { status: true, updatedAt: true, assignedTo: true, preferredDate: true, preferredTime: true, preferredEndTime: true } });
     if (!existing) throw new NotFoundException('Counselling request not found.');
     const allowed: Record<string, string[]> = { REQUESTED: ['ASSIGNED', 'CONFIRMED', 'DECLINED'], ASSIGNED: ['CONFIRMED', 'DECLINED'], CONFIRMED: ['COMPLETED', 'DECLINED'] };
     if (!allowed[existing.status]) throw new ConflictException('This counselling request is closed and can no longer be updated.');
     if (status && status !== existing.status && !allowed[existing.status]?.includes(status)) throw new ConflictException('This counselling request can no longer be updated.');
     const changedStatus = Boolean(status && status !== existing.status);
-    const changed = await this.prisma.counsellingRequest.updateMany({ where: { id, institutionId: actor.institutionId, status: existing.status, updatedAt: existing.updatedAt }, data: { ...(status ? { status } : {}), ...(changedStatus ? { reviewedAt: new Date() } : {}), lastActionById: actor.id, lastActionByName: actor.name, ...(assignedTo !== undefined ? { assignedTo } : {}), ...(adminNote !== undefined ? { adminNote: adminNote || null } : {}) } });
-    if (!changed.count) throw new ConflictException('This counselling request was updated by another reviewer. Refresh and try again.');
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const finalStatus = status || existing.status;
+      const targetCounsellor = assignedTo ?? existing.assignedTo;
+      if (assignedTo !== undefined && ['REQUESTED', 'ASSIGNED', 'CONFIRMED'].includes(finalStatus)) {
+        const lockKey = `${actor.institutionId}:${targetCounsellor.toLocaleLowerCase('en')}:${existing.preferredDate.toISOString().slice(0, 10)}`;
+        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
+        const existingBookings = await tx.counsellingRequest.findMany({ where: { id: { not: id }, institutionId: actor.institutionId, assignedTo: { equals: targetCounsellor, mode: 'insensitive' }, preferredDate: existing.preferredDate, status: { in: ['REQUESTED', 'ASSIGNED', 'CONFIRMED'] } }, select: { preferredTime: true, preferredEndTime: true } });
+        const overlaps = existingBookings.some((booking) => booking.preferredTime < existing.preferredEndTime && existing.preferredTime < booking.preferredEndTime);
+        if (overlaps) throw new ConflictException('That counsellor already has a booking during this time. Choose another counsellor or time.');
+      }
+      return tx.counsellingRequest.updateMany({ where: { id, institutionId: actor.institutionId, status: existing.status, updatedAt: existing.updatedAt }, data: { ...(status ? { status } : {}), ...(changedStatus ? { reviewedAt: new Date() } : {}), lastActionById: actor.id, lastActionByName: actor.name, ...(assignedTo !== undefined ? { assignedTo } : {}), ...(adminNote !== undefined ? { adminNote: adminNote || null } : {}) } });
+    });
+    if (!updated.count) throw new ConflictException('This counselling request was updated by another reviewer. Refresh and try again.');
     const record = await this.prisma.counsellingRequest.findFirst({ where: { id, institutionId: actor.institutionId }, include: { category: { select: { id: true, name: true } }, student: { select: { studentNumber: true, name: true } } } });
     if (!record) throw new NotFoundException('Counselling request not found.');
     return this.serialize(record);

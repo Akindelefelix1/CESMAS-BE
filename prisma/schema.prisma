@@ -851,6 +851,7 @@ model AttendanceSession {
   endTime         String            @map("end_time")
   location        String
   studyMode       String            @map("study_mode")
+  notifyByEmail   Boolean           @default(false) @map("notify_by_email")
   status          String            @default("SCHEDULED")
   fenceLatitude   Float?            @map("fence_latitude")
   fenceLongitude  Float?            @map("fence_longitude")

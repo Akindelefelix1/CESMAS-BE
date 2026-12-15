@@ -11,6 +11,7 @@ export class AttendanceController {
   constructor(private readonly attendance: AttendanceService) {}
   @Get('dashboard') @Header('Cache-Control', 'no-store, private') dashboard(@Req() request: AuthenticatedRequest) { return this.attendance.dashboard(request.authUser.sub); }
   @Post('sessions') createSession(@Req() request: AuthenticatedRequest, @Body() body: Record<string, unknown>) { return this.attendance.createSession(request.authUser.sub, body); }
+  @Patch('sessions/:sessionId') updateSession(@Req() request: AuthenticatedRequest, @Param('sessionId') sessionId: string, @Body() body: Record<string, unknown>) { return this.attendance.updateSession(request.authUser.sub, sessionId, body); }
   @Patch('sessions/:sessionId/status') updateStatus(@Req() request: AuthenticatedRequest, @Param('sessionId') sessionId: string, @Body() body: Record<string, unknown>) { return this.attendance.updateSessionStatus(request.authUser.sub, sessionId, body.status); }
   @Post('sessions/:sessionId/check-in') checkIn(@Req() request: AuthenticatedRequest, @Param('sessionId') sessionId: string, @Body() body: Record<string, unknown>) { return this.attendance.checkIn(request.authUser.sub, sessionId, body); }
   @Patch('sessions/:sessionId/students/:studentId') markStudent(@Req() request: AuthenticatedRequest, @Param('sessionId') sessionId: string, @Param('studentId') studentId: string, @Body() body: Record<string, unknown>) { return this.attendance.markStudent(request.authUser.sub, sessionId, studentId, body); }
