@@ -252,6 +252,14 @@ export class AdmissionsService {
     const value = (type: string) => parts.find((part) => part.type === type)?.value ?? '';
     return `${value('year')}-${value('month')}-${value('day')}`;
   }
+  private validateSupportingDocument(file: AdmissionDocumentUpload) {
+    const extension = file.originalname.toLowerCase().match(/\.[a-z0-9]+$/)?.[0] ?? '';
+    const isPdf = file.mimetype === 'application/pdf' && extension === '.pdf' && file.buffer.subarray(0, 5).toString() === '%PDF-';
+    const isJpeg = file.mimetype === 'image/jpeg' && ['.jpg', '.jpeg'].includes(extension) && file.buffer[0] === 0xff && file.buffer[1] === 0xd8 && file.buffer[2] === 0xff;
+    const isPng = file.mimetype === 'image/png' && extension === '.png' && file.buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    if (file.size < 1 || file.size > 10 * 1024 * 1024 || (!isPdf && !isJpeg && !isPng)) throw new BadRequestException('Upload a valid PDF, JPG, or PNG file no larger than 10 MB.');
+    return { name: file.originalname.replace(/[\\/\r\n\0]/g, '_').slice(0, 255), contentType: file.mimetype, size: file.size };
+  }
   private normalizeCycle(cycle: any) {
     const configuredRequiredFields = Array.isArray(cycle.requiredFields) ? cycle.requiredFields : ['previousSchool', 'qualification'];
     const requiredFields = configuredRequiredFields.filter((field: unknown): field is string => field === 'previousSchool' || field === 'qualification' || field === 'supportingDocument');
@@ -259,7 +267,8 @@ export class AdmissionsService {
   }
   private normalizeApplication(application: any) {
     const cycleRequiredFields = Array.isArray(application.cycle?.requiredFields) ? application.cycle.requiredFields as string[] : [];
-    return { id: application.applicationNumber, name: application.name, email: application.email, phone: application.phone, programme: application.programme, studyMode: application.studyMode, previousSchool: application.previousSchool, qualification: application.qualification, supportingDocument: application.supportingDocumentKey && application.supportingDocumentName ? { fileName: application.supportingDocumentName, size: application.supportingDocumentSize ?? 0 } : null, supportingDocumentRequired: cycleRequiredFields.includes('supportingDocument'), submitted: new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Africa/Lagos' }).format(application.submittedAt), status: ({ PAYMENT_REQUIRED: 'Payment required', UNDER_REVIEW: 'Under review', OFFER_ISSUED: 'Offer issued', ACCEPTED: 'Accepted', DOCUMENTS_NEEDED: 'Documents needed', DECLINED: 'Declined' } as Record<string, string>)[application.status] ?? 'Under review', feeStatus: ({ NOT_REQUIRED: 'Not required', PENDING: 'Pending', PAID: 'Paid' } as Record<string, string>)[application.feeStatus] ?? 'Not required', feeAmount: application.feeAmount, currency: application.currency, cycleId: application.cycleId, cycleTitle: application.cycle.title, academicSession: application.cycle.academicSession };
+    const requiredFields = cycleRequiredFields.filter((field) => field === 'previousSchool' || field === 'qualification' || field === 'supportingDocument');
+    return { id: application.applicationNumber, name: application.name, email: application.email, phone: application.phone, programme: application.programme, studyMode: application.studyMode, previousSchool: application.previousSchool, qualification: application.qualification, supportingDocument: application.supportingDocumentKey && application.supportingDocumentName ? { fileName: application.supportingDocumentName, size: application.supportingDocumentSize ?? 0 } : null, supportingDocumentRequired: requiredFields.includes('supportingDocument'), requiredFields, submitted: new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Africa/Lagos' }).format(application.submittedAt), status: ({ PAYMENT_REQUIRED: 'Payment required', UNDER_REVIEW: 'Under review', OFFER_ISSUED: 'Offer issued', ACCEPTED: 'Accepted', DOCUMENTS_NEEDED: 'Documents needed', DECLINED: 'Declined' } as Record<string, string>)[application.status] ?? 'Under review', feeStatus: ({ NOT_REQUIRED: 'Not required', PENDING: 'Pending', PAID: 'Paid' } as Record<string, string>)[application.feeStatus] ?? 'Not required', feeAmount: application.feeAmount, currency: application.currency, cycleId: application.cycleId, cycleTitle: application.cycle.title, academicSession: application.cycle.academicSession };
   }
 
   async dashboard(userId: string, query: { cyclePage?: string; pageSize?: string }) {
@@ -519,12 +528,7 @@ export class AdmissionsService {
     if (!documentRequired && file) throw new BadRequestException('This application does not accept a supporting document.');
     let document: { key: string; name: string; contentType: string; size: number } | undefined;
     if (file) {
-      const extension = file.originalname.toLowerCase().match(/\.[a-z0-9]+$/)?.[0] ?? '';
-      const isPdf = file.mimetype === 'application/pdf' && extension === '.pdf' && file.buffer.subarray(0, 5).toString() === '%PDF-';
-      const isJpeg = file.mimetype === 'image/jpeg' && ['.jpg', '.jpeg'].includes(extension) && file.buffer[0] === 0xff && file.buffer[1] === 0xd8 && file.buffer[2] === 0xff;
-      const isPng = file.mimetype === 'image/png' && extension === '.png' && file.buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
-      if (file.size < 1 || file.size > 10 * 1024 * 1024 || (!isPdf && !isJpeg && !isPng)) throw new BadRequestException('Upload a valid PDF, JPG, or PNG file no larger than 10 MB.');
-      document = { key: `admission-documents/${cycle.institutionId}/${randomUUID()}`, name: file.originalname.replace(/[\\/\r\n\0]/g, '_').slice(0, 255), contentType: file.mimetype, size: file.size };
+      document = { key: `admission-documents/${cycle.institutionId}/${randomUUID()}`, ...this.validateSupportingDocument(file) };
       await this.storage.upload(document.key, file.buffer, file.mimetype);
     }
     const year = cycle.academicSession.slice(-2);
@@ -546,6 +550,37 @@ export class AdmissionsService {
     if (!application?.supportingDocumentKey || !application.supportingDocumentName || !application.supportingDocumentContentType) throw new NotFoundException('No supporting document is attached to this application.');
     const object = await this.storage.download(application.supportingDocumentKey);
     return { body: object.Body as NodeJS.ReadableStream | undefined, fileName: application.supportingDocumentName, contentType: application.supportingDocumentContentType };
+  }
+
+  async downloadApplicantApplicationDocument(accountId: string, applicationNumber: string) {
+    const application = await this.prisma.admissionApplication.findFirst({ where: { applicationNumber, applicantAccountId: accountId }, select: { supportingDocumentKey: true, supportingDocumentName: true, supportingDocumentContentType: true } });
+    if (!application?.supportingDocumentKey || !application.supportingDocumentName || !application.supportingDocumentContentType) throw new NotFoundException('No document is attached to this application.');
+    const object = await this.storage.download(application.supportingDocumentKey);
+    return { body: object.Body as NodeJS.ReadableStream | undefined, fileName: application.supportingDocumentName, contentType: application.supportingDocumentContentType };
+  }
+
+  async uploadRequestedApplicantDocument(accountId: string, applicationNumber: string, file?: AdmissionDocumentUpload) {
+    if (!/^[A-Z0-9/\-]{12,80}$/i.test(applicationNumber)) throw new BadRequestException('Choose a valid application reference.');
+    if (!file?.buffer?.length) throw new BadRequestException('Choose the requested document to upload.');
+    const current = await this.prisma.admissionApplication.findFirst({ where: { applicationNumber, applicantAccountId: accountId }, select: { id: true, status: true, institutionId: true, supportingDocumentKey: true } });
+    if (!current) throw new NotFoundException('Application not found.');
+    if (current.status !== 'DOCUMENTS_NEEDED') throw new ConflictException('Admissions has not requested a document for this application.');
+    const metadata = this.validateSupportingDocument(file);
+    const fileKey = `admission-documents/${current.institutionId}/${randomUUID()}`;
+    await this.storage.upload(fileKey, file.buffer, metadata.contentType);
+    let application;
+    try {
+      application = await this.prisma.$transaction(async (tx) => {
+        const updated = await tx.admissionApplication.updateMany({ where: { id: current.id, applicantAccountId: accountId, status: 'DOCUMENTS_NEEDED' }, data: { supportingDocumentKey: fileKey, supportingDocumentName: metadata.name, supportingDocumentContentType: metadata.contentType, supportingDocumentSize: metadata.size, status: 'UNDER_REVIEW' } });
+        if (updated.count !== 1) throw new ConflictException('The application status changed before the document was saved. Refresh your applications and try again.');
+        return tx.admissionApplication.findUniqueOrThrow({ where: { id: current.id }, include: { cycle: true } });
+      });
+    } catch (error) {
+      await this.storage.delete(fileKey).catch((cleanupError: unknown) => this.logger.error('Could not remove an unlinked requested application upload', cleanupError));
+      throw error;
+    }
+    if (current.supportingDocumentKey) await this.storage.delete(current.supportingDocumentKey).catch((cleanupError: unknown) => this.logger.error('Could not remove the replaced application upload', cleanupError));
+    return this.normalizeApplication(application);
   }
 
   async application(userId: string, applicationNumber: string) {

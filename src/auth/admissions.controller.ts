@@ -40,6 +40,15 @@ export class AdmissionsController {
   @UseGuards(ApplicantAuthGuard) @Post('public/applicants/logout') logoutApplicant(@Req() request: ApplicantRequest) { return this.admissions.logoutApplicant(request.applicant.sub); }
   @UseGuards(ApplicantAuthGuard) @Get('public/applicants/me') applicantProfile(@Req() request: ApplicantRequest) { return this.admissions.applicantProfile(request.applicant.sub); }
   @UseGuards(ApplicantAuthGuard) @Get('public/applicants/applications') applicantApplications(@Req() request: ApplicantRequest) { return this.admissions.applicantApplications(request.applicant.sub); }
+  @UseGuards(ApplicantAuthGuard) @Get('public/applicants/applications/:applicationNumber/document') @Header('Cache-Control', 'private, no-store') async applicantApplicationDocument(@Req() request: ApplicantRequest, @Param('applicationNumber') applicationNumber: string, @Res() response: Response) {
+    const resource = await this.admissions.downloadApplicantApplicationDocument(request.applicant.sub, applicationNumber);
+    response.setHeader('Content-Type', resource.contentType);
+    response.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(resource.fileName)}`);
+    response.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
+    response.setHeader('X-Content-Type-Options', 'nosniff');
+    if (resource.body) resource.body.pipe(response); else response.end();
+  }
+  @UseGuards(ApplicantAuthGuard) @Post('public/applicants/applications/:applicationNumber/document') @Header('Cache-Control', 'no-store, private') @UseInterceptors(FileInterceptor('supportingDocument', { limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 0, parts: 1 } })) uploadRequestedApplicantDocument(@Req() request: ApplicantRequest, @Param('applicationNumber') applicationNumber: string, @UploadedFile() file: { originalname: string; mimetype: string; size: number; buffer: Buffer } | undefined) { return this.admissions.uploadRequestedApplicantDocument(request.applicant.sub, applicationNumber, file); }
   @UseGuards(ApplicantAuthGuard) @Post('public/applicants/student-session') studentSession(@Req() request: ApplicantRequest, @Body() body: Record<string, unknown>) { return this.admissions.exchangeAcceptedApplicantSession(request.applicant.sub, body?.institutionId); }
   @Get('public/cycles/:slug') publicCycle(@Param('slug') slug: string) { return this.admissions.publicCycle(slug); }
   @UseGuards(ApplicantAuthGuard) @Post('public/cycles/:slug/applications') @Header('Cache-Control', 'no-store, private') @UseInterceptors(FileInterceptor('supportingDocument', { limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 10, parts: 11 } })) submitApplication(@Param('slug') slug: string, @Body() body: Record<string, unknown>, @UploadedFile() file: { originalname: string; mimetype: string; size: number; buffer: Buffer } | undefined, @Req() request: ApplicantRequest) { return this.admissions.submitPublicApplication(slug, body, request.applicant.sub, file); }
