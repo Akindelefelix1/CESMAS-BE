@@ -226,7 +226,7 @@ export class AttendanceService {
     }
     const result = await this.prisma.$transaction(async (tx) => {
       const lockKey = `${actor.institutionId}:${offering.id}:${date.toISOString().slice(0, 10)}`;
-      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
+      await tx.$queryRaw`WITH acquired AS MATERIALIZED (SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))) SELECT 1 FROM acquired`;
       const overlap = await tx.attendanceSession.findFirst({ where: { institutionId: actor.institutionId, offeringId: offering.id, classDate: date, startTime: { lt: end }, endTime: { gt: start } } });
       if (overlap) throw new BadRequestException('This course already has an overlapping class session at that time.');
       const session = await tx.attendanceSession.create({ data: { institutionId: actor.institutionId, offeringId: offering.id, createdById: actor.id, classDate: date, startTime: start, endTime: end, location, studyMode: mode, notifyByEmail: emailNotifications, status: 'SCHEDULED', ...fenceData }, include: { offering: true, marks: { include: { student: { select: { id: true, studentNumber: true, name: true, programme: true, level: true } } } } } });
@@ -268,7 +268,7 @@ export class AttendanceService {
     }
     const result = await this.prisma.$transaction(async (tx) => {
       const lockKey = `${actor.institutionId}:${current.offeringId}:${date.toISOString().slice(0, 10)}`;
-      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
+      await tx.$queryRaw`WITH acquired AS MATERIALIZED (SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))) SELECT 1 FROM acquired`;
       const overlap = await tx.attendanceSession.findFirst({ where: { institutionId: actor.institutionId, offeringId: current.offeringId, classDate: date, id: { not: current.id }, startTime: { lt: end }, endTime: { gt: start } }, select: { id: true } });
       if (overlap) throw new BadRequestException('This course already has an overlapping class session at that time.');
       const marks = await tx.attendanceMark.count({ where: { sessionId: current.id } });
